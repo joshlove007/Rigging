@@ -10,17 +10,19 @@ namespace Rigging.Agent.Network;
 
 /// <summary>
 /// The host firewall rule of docs/design-isolation.md §4, worked out from Docker's networks: a fresh chain in the raw
-/// table's PREROUTING that lets through what's addressed to the host itself and each network's own traffic, and drops
-/// everything else addressed to a container. The agent only writes it down; the owner runs it as root.
+/// table's PREROUTING that lets through what's addressed to the host itself and what arrives from Docker's own bridges,
+/// and drops everything else addressed to a container.
 /// </summary>
 /// <remarks>
+/// It protects against devices outside the host's Docker networks, and claims nothing about one Docker network
+/// reaching another: that needs an interface tied to each range, which changes whenever a network is made again.
 /// Every value put into a script is checked first (subnets parsed, interface and network names matched), because the
 /// script runs as root and network names and options are whatever made the network.
 /// </remarks>
 internal static partial class FirewallPlanner
 {
     /// <summary>A bridge network the rule covers.</summary>
-    /// <param name="Interface">Its interface, when Docker was told a name; otherwise the script finds it on the host.</param>
+    /// <param name="Interface">Its interface, when it was given a name that isn't like Docker's own.</param>
     internal sealed record Bridge(string Name, IPNetwork Subnet, string? Interface);
 
     /// <summary>The few bridge options the rule turns on.</summary>
@@ -33,67 +35,52 @@ internal static partial class FirewallPlanner
         }
     }
 
-    /// <param name="Pool">The range Rigging's own networks come from, or null when something else uses it.</param>
+    /// <param name="Named">Every interface name a bridge network asked for: they're all Docker's, covered or not.</param>
     internal sealed record Plan(
-        bool Needed, IReadOnlyList<Bridge> Bridges, IReadOnlyList<FirewallLeftOut> LeftOut, IPNetwork? Pool, string? PoolProblem);
+        bool Needed, IReadOnlyList<Bridge> Bridges, IReadOnlyList<FirewallLeftOut> LeftOut, IReadOnlyList<string> Named);
 
     public static FirewallReport Report(
-        string? engine, IReadOnlyList<DockerNetwork> networks, IPNetwork pool, FirewallEvidence.Reading evidence,
+        string? engine, IReadOnlyList<DockerNetwork> networks, FirewallEvidence.Reading evidence,
         string? evidenceHostFolder, DateTimeOffset now)
     {
-        var plan = Build(engine, networks, pool);
+        var plan = Build(engine, networks);
         var version = engine is { Length: > 0 and <= 40 } && Version().IsMatch(engine) ? engine : "unknown";
         var covered = plan.Bridges.Select(b => new FirewallNetwork(b.Name, b.Subnet.ToString())).ToList();
         var mounted = evidenceHostFolder is not null;
         if (!plan.Needed)
         {
             return new FirewallReport(FirewallState.NotNeeded,
-                $"Docker Engine {version} drops direct routes to containers itself, so this host needs no rule. Rigging assumes that; it can't see Docker's own settings.",
-                version, pool.ToString(), [], plan.LeftOut, null, null, null, mounted);
+                $"Docker Engine {version} drops direct routes to containers itself, so this host should need no rule. Rigging assumes that; it can't see Docker's own settings.",
+                version, [], plan.LeftOut, null, null, null, mounted);
         }
 
         var (state, text) = FirewallCheck.Check(plan, evidence, now);
-        return new FirewallReport(state, text, version, pool.ToString(), covered, plan.LeftOut,
-            Script(plan, version, now), EvidenceScript(evidenceHostFolder), UndoScript, mounted, plan.PoolProblem);
+        return new FirewallReport(state, text, version, covered, plan.LeftOut,
+            Script(plan, version, now), EvidenceScript(evidenceHostFolder), UndoScript, mounted);
     }
 
-    internal static Plan Build(string? engine, IReadOnlyList<DockerNetwork> networks, IPNetwork pool)
+    internal static Plan Build(string? engine, IReadOnlyList<DockerNetwork> networks)
     {
         var bridges = new List<Bridge>();
-        var fromPool = new List<Bridge>(); // the pool's own lines cover these, while there is a pool
         var leftOut = new List<FirewallLeftOut>();
+        var named = new SortedSet<string>(StringComparer.Ordinal);
         var unprotected = false;
-        string? poolProblem = null;
 
-        foreach (var network in networks.Where(n => n is not null).OrderBy(n => n.Name, StringComparer.Ordinal))
+        // macvlan and ipvlan are on the LAN itself; host and none have no addresses of their own.
+        foreach (var network in networks.Where(n => n?.Driver == "bridge").OrderBy(n => n.Name, StringComparer.Ordinal).ThenBy(n => n.Id, StringComparer.Ordinal))
         {
             var name = network.Name is { } text && SafeName().IsMatch(text) ? text : "(unnamed network)";
-            var subnets = (network.IPAM?.Config ?? [])
-                .Select(c => IPNetwork.TryParse(c?.Subnet, out var parsed) ? parsed : (IPNetwork?)null)
-                .OfType<IPNetwork>()
-                .Where(s => s.BaseAddress.AddressFamily == AddressFamily.InterNetwork)
-                .Distinct()
-                .ToList();
             var options = BridgeOptions.From(network.Options);
-            var isBridge = network.Driver == "bridge";
-            var own = isBridge && subnets is [var only] && options.BridgeName is { } set && PoolBridge(pool, only) == set;
-
-            // Anything else in the pool, a LAN-facing network included, means the pool isn't Rigging's alone.
-            if (!own && subnets.Any(s => Overlap(s, pool)))
-            {
-                poolProblem = $"{name} already uses part of {pool}. Choose another range for Rigging's networks.";
-            }
-
-            if (!isBridge)
-            {
-                continue; // macvlan and ipvlan are on the LAN itself; host and none have no addresses of their own
-            }
-
             unprotected |= options.GatewayMode == "nat-unprotected";
-            if (options.BridgeName is { } bridge && !InterfaceName().IsMatch(bridge))
+            if (options.BridgeName is { } bridge)
             {
-                leftOut.Add(new FirewallLeftOut(name, "Its interface name is one Rigging won't put in a script."));
-                continue;
+                if (!InterfaceName().IsMatch(bridge))
+                {
+                    leftOut.Add(new FirewallLeftOut(name, "Its interface name is one Rigging won't put in a script."));
+                    continue;
+                }
+
+                named.Add(bridge);
             }
 
             var reason = options switch
@@ -106,12 +93,6 @@ internal static partial class FirewallPlanner
             if (reason is not null)
             {
                 leftOut.Add(new FirewallLeftOut(name, reason));
-                if (own)
-                {
-                    // The pool's drop would cover it all the same.
-                    poolProblem = $"{name} is in {pool}, and the rule would cut it off. Choose another range for Rigging's networks.";
-                }
-
                 continue;
             }
 
@@ -120,45 +101,48 @@ internal static partial class FirewallPlanner
                 leftOut.Add(new FirewallLeftOut(name, "Its IPv6 addresses aren't covered, only its IPv4 ones."));
             }
 
-            (own ? fromPool : bridges).AddRange(subnets.Select(s => new Bridge(name, s, options.BridgeName)));
-        }
+            var own = options.BridgeName is { } given && !IsDockerName(given) ? given : null;
+            foreach (var config in network.IPAM?.Config ?? [])
+            {
+                if (config?.Subnet is not { Length: > 0 } text2 || text2.Contains(':', StringComparison.Ordinal))
+                {
+                    continue; // IPv6, said above
+                }
 
-        if (poolProblem is not null)
-        {
-            bridges.AddRange(fromPool);
+                if (IPNetwork.TryParse(text2, out var subnet) && subnet.BaseAddress.AddressFamily == AddressFamily.InterNetwork)
+                {
+                    bridges.Add(new Bridge(name, subnet, own));
+                }
+                else
+                {
+                    leftOut.Add(new FirewallLeftOut(name, "Its address range isn't one Rigging can read."));
+                }
+            }
         }
 
         var major = int.TryParse(engine?.Split('.')[0], NumberStyles.None, CultureInfo.InvariantCulture, out var number) ? number : 0;
-        return new Plan(major < 28 || unprotected, bridges, leftOut, poolProblem is null ? pool : null, poolProblem);
+        return new Plan(major < 28 || unprotected, [.. bridges.DistinctBy(b => b.Subnet)], leftOut, [.. named]);
     }
 
-    /// <summary>The bridge name of the pool's /24 that is exactly this subnet (<c>rg-s7</c> for the eighth), or null.</summary>
-    internal static string? PoolBridge(IPNetwork pool, IPNetwork subnet)
+    private static bool IsDockerName(string name) => name.StartsWith("br-", StringComparison.Ordinal) || name.StartsWith("docker", StringComparison.Ordinal);
+
+    /// <summary>
+    /// The chain's rules, in order, as <c>iptables -S</c> prints them: what the script adds and all the check accepts.
+    /// </summary>
+    internal static IEnumerable<string> Rules(Plan plan) => ["-m addrtype --dst-type LOCAL -j RETURN", .. plan.Bridges.SelectMany(Rules)];
+
+    private static IEnumerable<string> Rules(Bridge bridge)
     {
-        if (subnet.PrefixLength != 24 || !pool.Contains(subnet.BaseAddress))
+        foreach (var from in (string?[])["br-+", "docker+", bridge.Interface])
         {
-            return null;
+            if (from is not null)
+            {
+                yield return $"-d {bridge.Subnet} -i {from} -j RETURN";
+            }
         }
 
-        return string.Create(CultureInfo.InvariantCulture, $"rg-s{(Number(subnet.BaseAddress) - Number(pool.BaseAddress)) / 256}");
+        yield return $"-d {bridge.Subnet} -j DROP";
     }
-
-    /// <summary>The pool's /24s with their bridge names.</summary>
-    internal static IEnumerable<(IPNetwork Subnet, string Interface)> PoolLines(IPNetwork pool)
-    {
-        var first = Number(pool.BaseAddress);
-        for (var i = 0u; i < 1u << (24 - pool.PrefixLength); i++)
-        {
-            var bytes = new byte[4];
-            System.Buffers.Binary.BinaryPrimitives.WriteUInt32BigEndian(bytes, first + (i * 256));
-            yield return (new IPNetwork(new IPAddress(bytes), 24), string.Create(CultureInfo.InvariantCulture, $"rg-s{i}"));
-        }
-    }
-
-    private static uint Number(IPAddress address) =>
-        System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(address.GetAddressBytes());
-
-    internal static bool Overlap(IPNetwork a, IPNetwork b) => a.Contains(b.BaseAddress) || b.Contains(a.BaseAddress);
 
     // The start of every script: root, a raw table to work with, and iptables waiting for its lock where it can.
     private const string Preamble = """
@@ -198,20 +182,20 @@ internal static partial class FirewallPlanner
           if ($1 == "default" || $1 == "nexthop" || $1 ~ /\/[01]$/) print "gateway", via, dev
           else { print "route", $1, dev; if (via != "-") print "route", via, dev } }')
 
-        # Docker's own bridges, by the names Docker gives them and the ones its networks ask for.
+        # Docker's own bridges: the names Docker gives them and the ones its networks ask for.
         is_docker() {
           case $1 in
-            docker*|rg-s[0-9]*|br-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) return 0 ;;
+            docker*|br-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) return 0 ;;
           esac
           case " $NAMED " in *" $1 "*) return 0 ;; esac
           return 1
         }
-        # The bridge with an address in this network's range; empty when there's none to be found.
-        bridge_of() {
-          printf '%s\n' "$ADDRESSES" | while read -r name addr; do
-            if is_docker "$name" && overlaps "${addr%/*}" "$1"; then echo "$name"; break; fi
-          done
-        }
+        # The rule lets in whatever arrives on br-... and docker..., so no other interface may be called that.
+        printf '%s\n' "$ADDRESSES" | while read -r name addr; do
+          case $name in
+            br-*|docker*) is_docker "$name" || stop "$name looks like a Docker bridge and isn't one." ;;
+          esac
+        done || exit 1
         # Never block a range this machine itself uses to reach anything: the LAN, a VPN or the default gateway.
         guard() {
           printf '%s\n' "$ADDRESSES" | while read -r name addr; do
@@ -235,14 +219,15 @@ internal static partial class FirewallPlanner
     {
         var text = new StringBuilder();
         text.Append("#!/bin/sh\n")
-            .Append("# Rigging: stop devices routing straight to container addresses.\n")
-            .Append(CultureInfo.InvariantCulture, $"# Made {now.UtcDateTime:yyyy-MM-dd HH:mm} UTC for Docker Engine {engine}. Make it again when Rigging says a network isn't covered.\n")
+            .Append("# Rigging: stop devices on your network routing straight to container addresses.\n")
+            .Append("# It doesn't keep containers on different Docker networks apart.\n")
+            .Append(CultureInfo.InvariantCulture, $"# Made {now.UtcDateTime:yyyy-MM-dd HH:mm} UTC for Docker Engine {engine}. Make it again when Rigging says it no longer matches.\n")
             .Append("# Run as root, after a backup. What's addressed to this machine itself is let through first, so its\n")
             .Append("# published ports, web pages and SSH keep working. Set DRY_RUN=1 to see the commands and change nothing.\n")
             .Append("DRY_RUN=0\n")
             .Append(Preamble)
             .Append("for c in ip awk sed date; do command -v \"$c\" >/dev/null || stop \"the $c command is missing.\"; done\n")
-            .Append(CultureInfo.InvariantCulture, $"NAMED=\"{string.Join(' ', plan.Bridges.Select(b => b.Interface).OfType<string>().Distinct(StringComparer.Ordinal))}\"\n")
+            .Append(CultureInfo.InvariantCulture, $"NAMED=\"{string.Join(' ', plan.Named)}\"\n")
             .Append(Guards);
 
         foreach (var bridge in plan.Bridges)
@@ -250,62 +235,17 @@ internal static partial class FirewallPlanner
             text.Append(CultureInfo.InvariantCulture, $"guard {bridge.Subnet}\n");
         }
 
-        if (plan.Pool is { } pool)
-        {
-            text.Append(CultureInfo.InvariantCulture, $"guard {pool}\n")
-                // A rg-s interface anywhere but on its own /24 of the pool isn't one Rigging made.
-                .Append("printf '%s\\n' \"$ADDRESSES\" | while read -r name addr; do\n")
-                .Append("  case $name in rg-s*)\n")
-                .Append(CultureInfo.InvariantCulture, $"    overlaps \"${{addr%/*}}\" {pool} || continue\n")
-                .Append("    n=${name#rg-s}; case $n in ''|*[!0-9]*) stop \"$name isn't one of Rigging's interfaces.\" ;; esac\n")
-                .Append(CultureInfo.InvariantCulture, $"    at=$(( ($(number \"${{addr%/*}}\") - $(number {pool.BaseAddress})) / 256 ))\n")
-                .Append("    [ \"$at\" = \"$n\" ] || stop \"$name has the address $addr, which isn't its range.\" ;;\n")
-                .Append("  esac\n")
-                .Append("done || exit 1\n");
-        }
-
-        text.Append('\n');
-        var index = 0;
-        foreach (var bridge in plan.Bridges.Where(b => b.Interface is null))
-        {
-            text.Append(CultureInfo.InvariantCulture, $"B{index++}=$(bridge_of {bridge.Subnet})\n");
-        }
-
         text.Append("\nrun() { if [ \"$DRY_RUN\" = 1 ]; then echo \"iptables -t raw $*\"; else $IPT -t raw \"$@\"; fi; }\n")
             .Append("NEW=\"RIGGING-DIRECT-$(date +%s)\"\n")
             .Append("run -N \"$NEW\"\n")
-            .Append("run -A \"$NEW\" -m addrtype --dst-type LOCAL -j RETURN\n");
-
-        index = 0;
+            .Append(CultureInfo.InvariantCulture, $"run -A \"$NEW\" {Rules(plan).First()}\n");
         foreach (var bridge in plan.Bridges)
         {
-            var subnet = bridge.Subnet.ToString();
             text.Append(CultureInfo.InvariantCulture, $"# {bridge.Name}\n");
-            if (bridge.Interface is { } named)
+            foreach (var rule in Rules(bridge))
             {
-                text.Append(CultureInfo.InvariantCulture, $"run -A \"$NEW\" -d {subnet} -i {named} -j RETURN\n");
+                text.Append(CultureInfo.InvariantCulture, $"run -A \"$NEW\" {rule}\n");
             }
-            else
-            {
-                // Not found, as before Docker has started at boot: only the range's own traffic below gets in.
-                var variable = string.Create(CultureInfo.InvariantCulture, $"B{index++}");
-                text.Append(CultureInfo.InvariantCulture, $"[ -z \"${variable}\" ] || run -A \"$NEW\" -d {subnet} -i \"${variable}\" -j RETURN\n");
-            }
-
-            AppendOwnTraffic(text, subnet);
-            text.Append(CultureInfo.InvariantCulture, $"run -A \"$NEW\" -d {subnet} -j DROP\n");
-        }
-
-        if (plan.Pool is { } range)
-        {
-            text.Append("# Rigging's own app networks, one line each ahead of time\n");
-            foreach (var (subnet, name) in PoolLines(range))
-            {
-                text.Append(CultureInfo.InvariantCulture, $"run -A \"$NEW\" -d {subnet} -i {name} -j RETURN\n");
-            }
-
-            AppendOwnTraffic(text, range.ToString());
-            text.Append(CultureInfo.InvariantCulture, $"run -A \"$NEW\" -d {range} -j DROP\n");
         }
 
         // The new chain is switched on before the old one goes, so there's never a moment without protection.

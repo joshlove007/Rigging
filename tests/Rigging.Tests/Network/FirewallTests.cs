@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Net;
 using Rigging.Agent.Docker;
 using Rigging.Agent.Network;
 using Rigging.Contracts;
@@ -12,7 +11,6 @@ namespace Rigging.Tests.Network;
 /// </summary>
 public sealed class FirewallTests
 {
-    private static readonly IPNetwork Pool = IPNetwork.Parse("10.21.0.0/18");
     private static readonly DateTimeOffset Now = new(2026, 12, 22, 8, 0, 0, TimeSpan.Zero);
 
     private const string Addresses = """
@@ -46,31 +44,44 @@ public sealed class FirewallTests
     ];
 
     private static string Script(params DockerNetwork[] networks) =>
-        FirewallPlanner.Script(FirewallPlanner.Build("24.0.2", networks, Pool), "24.0.2", Now);
+        FirewallPlanner.Script(FirewallPlanner.Build("24.0.2", networks), "24.0.2", Now);
+
+    // The chain's rules as the script adds them.
+    private static List<string> Added(Shell run) =>
+        [.. run.Calls.Where(c => c.StartsWith("-t raw -A RIGGING-DIRECT-1000 ", StringComparison.Ordinal)).Select(c => c["-t raw -A RIGGING-DIRECT-1000 ".Length..])];
 
     [Fact]
-    public async Task The_script_covers_each_network_and_switches_the_new_chain_on_before_the_old_one_goes()
+    public async Task The_script_adds_exactly_the_rules_and_switches_the_new_chain_on_before_the_old_one_goes()
     {
         var run = await ShellAsync(Script(Nas()));
 
         Assert.True(run.Exit == 0, run.Error);
+        Assert.Equal(
+            [
+                // What's addressed to the host itself is let through before anything is dropped.
+                "-m addrtype --dst-type LOCAL -j RETURN",
+                "-d 172.17.0.0/16 -i br-+ -j RETURN",
+                "-d 172.17.0.0/16 -i docker+ -j RETURN",
+                "-d 172.17.0.0/16 -j DROP",
+                "-d 172.26.0.0/16 -i br-+ -j RETURN",
+                "-d 172.26.0.0/16 -i docker+ -j RETURN",
+                "-d 172.26.0.0/16 -j DROP",
+            ],
+            Added(run));
         const string chain = "RIGGING-DIRECT-1000";
-        var calls = run.Calls;
-        Assert.Contains($"-t raw -A {chain} -d 172.17.0.0/16 -i docker0 -j RETURN", calls);
-        // The bridge a network didn't name is found on the host by its address.
-        Assert.Contains($"-t raw -A {chain} -d 172.26.0.0/16 -i docker-1a2b3c4d -j RETURN", calls);
-        // And its own traffic still passes if the network is made again under another interface name.
-        Assert.Contains($"-t raw -A {chain} -s 172.26.0.0/16 -d 172.26.0.0/16 -i br-+ -j RETURN", calls);
-        Assert.Contains($"-t raw -A {chain} -d 172.26.0.0/16 -j DROP", calls);
-        Assert.Contains($"-t raw -A {chain} -d 10.21.63.0/24 -i rg-s63 -j RETURN", calls);
-        Assert.Contains($"-t raw -A {chain} -d 10.21.0.0/18 -j DROP", calls);
-        // What's addressed to the host itself is let through before anything is dropped.
-        Assert.Equal($"-t raw -A {chain} -m addrtype --dst-type LOCAL -j RETURN", calls.First(c => c.Contains(" -A ", StringComparison.Ordinal)));
+        var on = run.Calls.IndexOf($"-t raw -I PREROUTING 1 -j {chain}");
+        Assert.True(on > run.Calls.FindLastIndex(c => c.Contains($" -A {chain} ", StringComparison.Ordinal)));
+        Assert.True(run.Calls.IndexOf("-t raw -D PREROUTING -j RIGGING-DIRECT-1") > on);
+        Assert.Contains("-t raw -X RIGGING-DIRECT-1", run.Calls);
+    }
 
-        var on = calls.IndexOf($"-t raw -I PREROUTING 1 -j {chain}");
-        Assert.True(on > calls.FindLastIndex(c => c.Contains($" -A {chain} ", StringComparison.Ordinal)));
-        Assert.True(calls.IndexOf("-t raw -D PREROUTING -j RIGGING-DIRECT-1") > on);
-        Assert.Contains("-t raw -X RIGGING-DIRECT-1", calls);
+    [Fact]
+    public async Task A_bridge_with_a_name_of_its_own_is_let_in_by_that_name()
+    {
+        var run = await ShellAsync(Script(Net("web", "172.29.0.0/16", options: Options(name: "web0"))));
+
+        Assert.True(run.Exit == 0, run.Error);
+        Assert.Contains("-d 172.29.0.0/16 -i web0 -j RETURN", Added(run));
     }
 
     [Theory]
@@ -86,29 +97,27 @@ public sealed class FirewallTests
 
         Assert.Equal(1, run.Exit);
         Assert.Contains("Nothing was changed", run.Error, StringComparison.Ordinal);
-        Assert.DoesNotContain(run.Calls, c => c.Contains(" -N ", StringComparison.Ordinal) || c.Contains(" -I ", StringComparison.Ordinal));
+        Assert.DoesNotContain(run.Calls, c => !c.Contains(" -S", StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task Run_before_Docker_has_started_it_lets_in_only_each_ranges_own_traffic()
+    public async Task It_changes_nothing_when_the_routes_cannot_be_read()
     {
-        var run = await ShellAsync(
-            Script(Nas()), "default via 192.168.1.1 dev ovs_eth0",
-            "1: lo    inet 127.0.0.1/8 scope host lo\n4: ovs_eth0    inet 192.168.1.10/24 scope global ovs_eth0");
+        var run = await ShellAsync(Script(Nas()), routes: "fail");
 
-        Assert.True(run.Exit == 0, run.Error);
-        // The default bridge's name is known; the other network's isn't yet.
-        Assert.Contains("-t raw -A RIGGING-DIRECT-1000 -d 172.17.0.0/16 -i docker0 -j RETURN", run.Calls);
-        Assert.Equal(
-            [
-                "-t raw -A RIGGING-DIRECT-1000 -s 172.26.0.0/16 -d 172.26.0.0/16 -i br-+ -j RETURN",
-                "-t raw -A RIGGING-DIRECT-1000 -s 172.26.0.0/16 -d 172.26.0.0/16 -i docker+ -j RETURN",
-            ],
-            run.Calls.Where(c => c.Contains("-d 172.26.0.0/16", StringComparison.Ordinal) && c.EndsWith("-j RETURN", StringComparison.Ordinal)));
-        var rules = run.Calls.Where(c => c.StartsWith("-t raw -A ", StringComparison.Ordinal)).Select(c => c["-t raw ".Length..])
-            .Prepend("-A PREROUTING -j RIGGING-DIRECT-1000").ToList();
-        var reading = new FirewallEvidence.Reading(null, null, "b1", Now, rules, "b1");
-        Assert.Equal(FirewallState.Verified, FirewallCheck.Check(FirewallPlanner.Build("24.0.2", Nas(), Pool), reading, Now).State);
+        Assert.Equal(1, run.Exit);
+        Assert.Contains("couldn't read this machine's routes", run.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain(run.Calls, c => !c.Contains(" -S", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task It_changes_nothing_when_another_interface_is_named_like_a_Docker_bridge()
+    {
+        var run = await ShellAsync(Script(Nas()), addresses: $"{Addresses}\n9: br-lan    inet 192.168.9.1/24 scope global br-lan");
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains("br-lan", run.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain(run.Calls, c => !c.Contains(" -S", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -141,22 +150,6 @@ public sealed class FirewallTests
     }
 
     [Fact]
-    public void Dockers_bridge_options_are_read_by_their_own_names()
-    {
-        const string json = """
-            [{"Name":"odd","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.30.0.0/16"}]},
-              "Options":{"com.docker.network.bridge.name":"br-web","com.docker.network.bridge.enable_ip_masquerade":"false",
-                         "com.docker.network.bridge.gateway_mode_ipv4":"nat","com.docker.network.bridge.host_binding_ipv4":"0.0.0.0"}}]
-            """;
-
-        var network = Assert.Single(System.Text.Json.JsonSerializer.Deserialize(json, DockerJson.Default.IReadOnlyListDockerNetwork)!);
-
-        // Read by those names: masquerading off leaves the network out.
-        Assert.Equal("br-web", network.Options?["com.docker.network.bridge.name"]);
-        Assert.Equal("odd", Assert.Single(FirewallPlanner.Build("24.0.2", [network], Pool).LeftOut).Name);
-    }
-
-    [Fact]
     public void Nothing_from_a_network_reaches_the_script_unchecked()
     {
         var script = Script(
@@ -169,67 +162,39 @@ public sealed class FirewallTests
     }
 
     [Fact]
-    public void What_a_rule_would_break_is_left_out_and_said()
+    public void What_a_rule_would_break_or_cannot_read_is_left_out_and_said()
     {
         var plan = FirewallPlanner.Build("24.0.2",
         [
             Net("nomasq", "172.28.0.0/16", options: Options(masquerade: "false")),
             Net("routed", "172.29.0.0/16", options: Options(gatewayMode: "routed")),
             Net("lan", "192.168.5.0/24", "macvlan"),
+            Net("odd", "172.31.0.0/40"),
             Net("app", "172.30.0.0/16"),
-        ], Pool);
+        ]);
 
         Assert.Equal(["app"], plan.Bridges.Select(b => b.Name));
-        Assert.Equal(["nomasq", "routed"], plan.LeftOut.Select(l => l.Name));
-        Assert.Equal(Pool, plan.Pool);
+        Assert.Equal(["nomasq", "odd", "routed"], plan.LeftOut.Select(l => l.Name));
     }
 
     [Fact]
-    public void A_pool_something_else_uses_is_not_covered()
-    {
-        var plan = FirewallPlanner.Build("24.0.2", [Net("mine", "10.21.3.0/24")], Pool);
-
-        Assert.Null(plan.Pool);
-        Assert.Contains("mine", plan.PoolProblem, StringComparison.Ordinal);
-    }
+    public void A_range_is_written_the_way_iptables_prints_it() =>
+        Assert.Contains(
+            "-d 172.31.0.0/16 -j DROP", FirewallPlanner.Rules(FirewallPlanner.Build("24.0.2", [Net("app", "172.31.5.0/16")])));
 
     [Fact]
-    public void A_pool_network_keeps_its_cover_when_the_pool_cannot_be_covered()
+    public void Dockers_bridge_options_are_read_by_their_own_names()
     {
-        var mine = Net("rg-app", "10.21.3.0/24", options: Options(name: "rg-s3"));
+        const string json = """
+            [{"Name":"odd","Driver":"bridge","IPAM":{"Config":[{"Subnet":"172.30.0.0/16"}]},
+              "Options":{"com.docker.network.bridge.name":"br-web","com.docker.network.bridge.enable_ip_masquerade":"false",
+                         "com.docker.network.bridge.gateway_mode_ipv4":"nat","com.docker.network.bridge.host_binding_ipv4":"0.0.0.0"}}]
+            """;
 
-        var whole = FirewallPlanner.Build("24.0.2", [mine], Pool);
-        var broken = FirewallPlanner.Build("24.0.2", [mine, Net("other", "10.21.9.0/24")], Pool);
+        var network = Assert.Single(System.Text.Json.JsonSerializer.Deserialize(json, DockerJson.Default.IReadOnlyListDockerNetwork)!);
 
-        Assert.Empty(whole.Bridges);
-        Assert.Null(broken.Pool);
-        Assert.Equal(["other", "rg-app"], broken.Bridges.Select(b => b.Name).Order(StringComparer.Ordinal));
-        // One set up in a way the rule would cut off takes the pool's drop with it.
-        var routed = Net("rg-app", "10.21.3.0/24", options: Options(name: "rg-s3", gatewayMode: "routed"));
-        Assert.Null(FirewallPlanner.Build("24.0.2", [routed], Pool).Pool);
-    }
-
-    [Fact]
-    public async Task A_network_from_an_earlier_range_does_not_stop_the_script()
-    {
-        var pool = IPNetwork.Parse("10.22.0.0/18");
-        var plan = FirewallPlanner.Build("24.0.2", [Net("rg-app", "10.21.3.0/24", options: Options(name: "rg-s3"))], pool);
-
-        var run = await ShellAsync(
-            FirewallPlanner.Script(plan, "24.0.2", Now), addresses: $"{Addresses}\n9: rg-s3    inet 10.21.3.1/24 scope global rg-s3");
-
-        Assert.True(run.Exit == 0, run.Error);
-        Assert.Contains("-t raw -A RIGGING-DIRECT-1000 -d 10.21.3.0/24 -i rg-s3 -j RETURN", run.Calls);
-    }
-
-    [Fact]
-    public async Task It_changes_nothing_when_the_routes_cannot_be_read()
-    {
-        var run = await ShellAsync(Script(Nas()), routes: "fail");
-
-        Assert.Equal(1, run.Exit);
-        Assert.Contains("couldn't read this machine's routes", run.Error, StringComparison.Ordinal);
-        Assert.DoesNotContain(run.Calls, c => !c.Contains(" -S", StringComparison.Ordinal));
+        // Read by those names: masquerading off leaves the network out.
+        Assert.Equal("odd", Assert.Single(FirewallPlanner.Build("24.0.2", [network]).LeftOut).Name);
     }
 
     [Theory]
@@ -239,41 +204,36 @@ public sealed class FirewallTests
     [InlineData("29.1.3", "nat-unprotected", true)]
     [InlineData(null, null, true)]
     public void Only_a_host_that_leaves_direct_routes_open_needs_it(string? engine, string? mode, bool needed) =>
-        Assert.Equal(needed, FirewallPlanner.Build(
-            engine, [Net("app", "172.30.0.0/16", options: Options(gatewayMode: mode))], Pool).Needed);
+        Assert.Equal(needed, FirewallPlanner.Build(engine, [Net("app", "172.30.0.0/16", options: Options(gatewayMode: mode))]).Needed);
 
     [Fact]
-    public async Task The_report_of_the_rule_the_script_makes_is_verified_and_anything_less_is_not()
+    public async Task Only_the_report_of_exactly_the_scripts_rules_is_verified()
     {
-        var plan = FirewallPlanner.Build("24.0.2", Nas(), Pool);
-        var run = await ShellAsync(Script(Nas()));
-        // What iptables -S then prints: the chain's rules as they were added, and the jump.
-        var rules = run.Calls.Where(c => c.StartsWith("-t raw -A ", StringComparison.Ordinal)).Select(c => c["-t raw ".Length..])
-            .Prepend("-A PREROUTING -j RIGGING-DIRECT-1000").Prepend("-P PREROUTING ACCEPT").ToList();
+        var plan = FirewallPlanner.Build("24.0.2", Nas());
+        var added = Added(await ShellAsync(Script(Nas()))).Select(r => $"-A RIGGING-DIRECT-1000 {r}").ToList();
+        // What iptables -S then prints: the policy, the jump and the chain's rules in the order they were added.
+        List<string> rules = ["-P PREROUTING ACCEPT", "-A PREROUTING -j RIGGING-DIRECT-1000", .. added];
 
-        FirewallState State(IReadOnlyList<string> seen, string boot = "b1", TimeSpan age = default, FirewallPlanner.Plan? against = null) =>
-            FirewallCheck.Check(against ?? plan, new FirewallEvidence.Reading(null, null, boot, Now - age, seen, "b1"), Now).State;
+        FirewallState State(IEnumerable<string> seen, string boot = "b1", TimeSpan age = default, FirewallPlanner.Plan? against = null) =>
+            FirewallCheck.Check(against ?? plan, new FirewallEvidence.Reading(null, null, boot, Now - age, [.. seen], "b1"), Now).State;
 
         Assert.Equal(FirewallState.Verified, State(rules));
         Assert.Equal(FirewallState.Stale, State(rules, boot: "b0"));
         Assert.Equal(FirewallState.Stale, State(rules, age: TimeSpan.FromMinutes(11)));
         Assert.Equal(FirewallState.NotCovering, State([]));
-        Assert.Equal(FirewallState.NotCovering, State([.. rules.Where(r => !r.EndsWith("172.26.0.0/16 -j DROP", StringComparison.Ordinal))]));
-        Assert.Equal(FirewallState.NotCovering, State([.. rules, "-A RIGGING-DIRECT-1000 -i ovs_eth0 -j ACCEPT"]));
-        Assert.Equal(FirewallState.NotCovering, State([.. rules, "-A RIGGING-DIRECT-1000 -d 172.26.0.0/16 -i ovs_eth0 -j RETURN"]));
-        foreach (var other in (string[])["br-+", "docker+", "docker0"])
-        {
-            Assert.Equal(FirewallState.NotCovering,
-                State([.. rules.Take(3), $"-A RIGGING-DIRECT-1000 -d 172.26.0.0/16 -i {other} -j RETURN", .. rules.Skip(3)]));
-        }
-        // Own traffic is only for a range that is one of this host's networks, or the pool.
-        Assert.Equal(FirewallState.NotCovering,
-            State([.. rules.Take(3), "-A RIGGING-DIRECT-1000 -s 0.0.0.0/0 -d 0.0.0.0/0 -i br-+ -j RETURN", .. rules.Skip(3)]));
         // A rule ahead of the jump could let packets past it.
-        Assert.Equal(FirewallState.NotCovering, State([.. rules.Prepend("-A PREROUTING -j ACCEPT")]));
-        // A network made since the script ran isn't covered, and the report says so.
+        Assert.Equal(FirewallState.NotCovering, State(rules.Prepend("-A PREROUTING -j ACCEPT")));
+        // Missing, moved or added: any difference in the chain.
+        for (var at = 2; at < rules.Count; at++)
+        {
+            Assert.Equal(FirewallState.NotCovering, State(rules.Where((_, i) => i != at)));
+            Assert.Equal(FirewallState.NotCovering, State([.. rules.Take(at), "-A RIGGING-DIRECT-1000 -i ovs_eth0 -j ACCEPT", .. rules.Skip(at)]));
+        }
+
+        Assert.Equal(FirewallState.NotCovering, State([.. rules.Take(2), rules[^1], .. rules.Skip(2).SkipLast(1)]));
+        // A network made since the script ran isn't covered.
         Assert.Equal(FirewallState.NotCovering,
-            State(rules, against: FirewallPlanner.Build("24.0.2", [.. Nas(), Net("new_default", "172.27.0.0/16")], Pool)));
+            State(rules, against: FirewallPlanner.Build("24.0.2", [.. Nas(), Net("new_default", "172.27.0.0/16")])));
     }
 
     [Fact]

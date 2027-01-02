@@ -300,9 +300,7 @@ internal sealed class AgentChannel(
                     ? Ok(await operations.InventoryGetAsync(get.IdOrName, ct))
                     : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
             case AgentOps.FirewallPlan:
-                return ChannelMessages.ReadBody<FirewallPlanArgs>(args) is { } firewall && FirewallPools.Parse(firewall.Pool) is { } pool
-                    ? Ok(await operations.FirewallPlanAsync(pool, ct))
-                    : new ChannelResponse(false, Error: ChannelErrors.BadArgs);
+                return Ok(await operations.FirewallPlanAsync(ct));
             case AgentOps.InventoryWritable:
                 return ChannelMessages.ReadBody<WritableArgs>(args) is { } writable
                     && (writable.Project is null) != (writable.Container is null)

@@ -225,11 +225,11 @@ overlaps the LAN, a VPN or the default gateway, so it can't cut the NAS off.
 - **Synology specifics.** A DSM boot-up task (root) re-applies the script, since DSM rebuilds its firewall on boot and
   on firewall changes. A second task writes the evidence every 5 minutes.
 
-**As built.** Docker gives a network a new interface name when Compose makes it again, and an exact-interface line
-would then drop the stack's own traffic until someone ran a new script. So each subnet also lets through traffic from
-its own range arriving on a Docker bridge. Where the script can't find a network's bridge (at boot, before Docker has
-started) that is all it lets in, so traffic a container forwards from outside the range waits for the script to run
-again. The generator is iptables only; nftables hosts aren't covered yet.
+**As built (first step, narrower than the above).** The rule only stops what arrives from outside the host's Docker
+networks: for each subnet it lets Docker's bridges in and drops the rest. It doesn't tie a range to its own bridge, so
+it doesn't keep Docker networks apart (the second reason in 4.1 is not covered, and the UI says so), and it doesn't
+cover the pool ahead of time. The check accepts exactly the rules the script writes. iptables only; nftables hosts
+aren't covered yet. Per-network rules can come with Rigging's own networks, whose interface names don't change.
 
 ### 4.3 How it's explained and verified
 

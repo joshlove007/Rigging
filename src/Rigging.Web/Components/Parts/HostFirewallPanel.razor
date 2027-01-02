@@ -1,10 +1,7 @@
 @using Rigging.Contracts.Channel
 @using Rigging.Web.Agents
-@using Rigging.Web.Data
 @using Rigging.Web.Engine
-@using Rigging.Web.Settings
 @implements IDisposable
-@inject IServiceScopeFactory Scopes
 @inject AgentConnections Agents
 
 @* The firewall helper (docs/design-isolation.md §4). Rigging writes the scripts and reads the host's report; it never
@@ -18,7 +15,8 @@
     </header>
     <p class="rg-small rg-muted">
         A device on your network can add a route to a container's own address and reach any port on it, published or
-        not, unless the host drops that.
+        not, unless the host drops that. This rule drops it. It doesn't keep containers on different Docker networks
+        apart.
     </p>
     @if (!Connected)
     {
@@ -35,21 +33,14 @@
             <StatusBadge Label="@badge.Label" Status="badge.Tone" />
             <span class="rg-small">@report.Text</span>
         </p>
-        @if (report.PoolProblem is { } pool)
-        {
-            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2">
-                @pool <a href="/settings/containers">Change the range</a>
-            </MudAlert>
-        }
-
         @if (report.Script is { } script)
         {
             <details class="rg-notes">
                 <summary>Set it up on the host</summary>
                 <p class="rg-small">
                     A one-time step as root. Published ports, the host's own pages and SSH keep working. What stops working:
-                    anything that reaches a container by its address from outside that container's network, such as a virtual
-                    machine or VPN client on this host, or a container on another network.
+                    anything that reaches a container by its address from outside this host's Docker networks, such as a
+                    virtual machine or a VPN client on this host.
                 </p>
                 <ol class="rg-small">
                     <li>Back up the host first.</li>
@@ -90,8 +81,8 @@
         @if (report.Covered.Count > 0)
         {
             <p class="rg-small rg-muted mt-2">
-                The rule covers: @string.Join(", ", report.Covered.Select(n => $"{n.Name} ({n.Subnet})")), and new app
-                networks from @report.Pool.
+                The rule is for: @string.Join(", ", report.Covered.Select(n => $"{n.Name} ({n.Subnet})")). After a
+                network is added or removed, run the new script.
             </p>
         }
 
@@ -128,16 +119,16 @@
     // What was read before the agent went away says nothing about the host now.
     protected override void OnParametersSet()
     {
+        var back = Connected && !_wasConnected;
+        _wasConnected = Connected;
         if (!Connected)
         {
             (_report, _problem) = (null, null);
         }
-        else if (!_wasConnected && _live)
+        else if (back && _live)
         {
             _ = ShowAsync();
         }
-
-        _wasConnected = Connected;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -187,13 +178,7 @@
         _checking = true;
         try
         {
-            string pool;
-            await using (var scope = Scopes.CreateAsyncScope())
-            {
-                pool = (await IsolationSettings.PoolAsync(scope.ServiceProvider.GetRequiredService<RiggingDb>(), _cts.Token)).ToString();
-            }
-
-            _report = await Agents.AskAsync<FirewallReport>(HostId, AgentOps.FirewallPlan, new FirewallPlanArgs(pool), _cts.Token, TimeSpan.FromSeconds(30));
+            _report = await Agents.AskAsync<FirewallReport>(HostId, AgentOps.FirewallPlan, null, _cts.Token, TimeSpan.FromSeconds(30));
             _problem = null;
         }
         catch (AgentCallException e)
@@ -216,10 +201,10 @@
 
     private static (string Label, Tone Tone) Badge(FirewallState state) => state switch
     {
-        FirewallState.NotNeeded => ("Not needed", Tone.Neutral),
+        FirewallState.NotNeeded => ("Assumed not needed", Tone.Neutral),
         FirewallState.Verified => ("In place", Tone.Good),
-        FirewallState.Stale or FirewallState.Unreadable => ("Not confirmed", Tone.Warn),
-        _ => ("Not protected", Tone.Warn),
+        FirewallState.NotCovering => ("Not covered", Tone.Warn),
+        _ => ("Can't verify", Tone.Warn),
     };
 
     public void Dispose() => _cts.Cancel();

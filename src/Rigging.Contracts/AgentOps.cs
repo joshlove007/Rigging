@@ -230,7 +230,7 @@ public interface IAgentOperations
     Task<CertificateStatus> CertStatusAsync(string host, int port, CancellationToken ct);
 
     /// <summary>The host firewall rule for this host and whether it's in force (docs/design-isolation.md §4).</summary>
-    Task<FirewallReport> FirewallPlanAsync(System.Net.IPNetwork pool, CancellationToken ct) =>
+    Task<FirewallReport> FirewallPlanAsync(CancellationToken ct) =>
         throw new NotSupportedException();
 
     /// <summary>

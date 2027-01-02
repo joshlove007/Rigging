@@ -41,12 +41,12 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
             Addresses.Read());
     }
 
-    public async Task<FirewallReport> FirewallPlanAsync(System.Net.IPNetwork pool, CancellationToken ct)
+    public async Task<FirewallReport> FirewallPlanAsync(CancellationToken ct)
     {
         var version = await docker.GetJsonAsync("/version", DockerJson.Default.DockerVersionInfo, ct);
         var networks = await docker.GetJsonAsync("/networks", DockerJson.Default.IReadOnlyListDockerNetwork, ct) ?? [];
         var mounts = await OwnMountsAsync(ct);
-        return FirewallPlanner.Report(version?.Version, networks, pool, Evidence.Read(), mounts.GetValueOrDefault(Evidence.Folder), time.GetUtcNow());
+        return FirewallPlanner.Report(version?.Version, networks, Evidence.Read(), mounts.GetValueOrDefault(Evidence.Folder), time.GetUtcNow());
     }
 
     /// <summary>Reads the host's firewall report; a test swaps in its own folder.</summary>
