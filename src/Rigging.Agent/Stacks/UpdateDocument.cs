@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
+using Rigging.Contracts;
 
 namespace Rigging.Agent.Stacks;
 
@@ -29,7 +30,8 @@ internal sealed record UpdateTarget(
 /// Compose (docs/design-host-control.md A.3). What's applied is written from what was checked, never the files again, so
 /// nothing changed in them meanwhile reaches Docker. It allows a list of things and refuses everything else, and keeps
 /// Compose's hands off what already exists: volumes and networks are marked external, so Compose can't remake one, and
-/// services that aren't being recreated are left as empty stand-ins it's never asked to start.
+/// services that aren't being recreated are left as empty stand-ins it's never asked to start. An image's own
+/// <c>VOLUME</c> can still give a container an unnamed one.
 /// Messages name keys, services, folders and variables, never a value.
 /// </summary>
 internal static partial class UpdateDocument
@@ -313,6 +315,30 @@ internal static partial class UpdateDocument
             {
                 problems.Add($"{name} has labels Rigging can't read.");
             }
+
+            // Compose's own label will list only the dependencies recreated with it (--no-deps), so all of them are noted.
+            var needs = new List<string>();
+            if (service["depends_on"] is JsonObject depends)
+            {
+                foreach (var (needed, settings) in depends)
+                {
+                    var condition = Text((settings as JsonObject)?["condition"]) ?? "service_started";
+                    var restart = Text((settings as JsonObject)?["restart"]) == "true" ? "true" : "false";
+                    needs.Add($"{needed}:{condition}:{restart}");
+                }
+            }
+            else if (service["depends_on"] is not null)
+            {
+                problems.Add($"{name} has dependencies Rigging can't read.");
+            }
+
+            var dependencies = string.Join(',', needs.Order(StringComparer.Ordinal));
+            if (!LabelPolicy.IsDependsOn(dependencies))
+            {
+                problems.Add($"{name} has dependencies Rigging can't note.");
+            }
+
+            marked["io.rigging.depends_on"] = dependencies;
 
             foreach (var (key, value) in labels)
             {

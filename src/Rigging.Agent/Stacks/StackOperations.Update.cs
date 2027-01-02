@@ -12,7 +12,8 @@ namespace Rigging.Agent.Stacks;
 /// services on another digest of the same image. The control plane names the project; the agent picks the digest (what
 /// the compose file's tag points at, or the one it kept from before), renders the project with the bundled Compose,
 /// checks the result, and gives Compose exactly that. Only services whose image changes are recreated, with those that
-/// share their network. No volume or network is made or removed. Writes and the separate updates switch must both be on.
+/// share their network. No named volume or network is made, and none is removed (a new image's own <c>VOLUME</c> gets an
+/// unnamed one). Writes and the separate updates switch must both be on.
 /// If what it started doesn't come up healthy, it goes back to the digests before.
 /// </summary>
 internal sealed partial class StackOperations

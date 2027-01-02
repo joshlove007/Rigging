@@ -242,7 +242,8 @@ it yet, and the proxy rules Rigging ships don't let an update's Docker calls thr
   the digest the registry gives for the tag in the compose file, or the one it kept from before for a roll back.
 - The agent has the bundled Docker Compose render a private copy of exactly the adopted bytes, checks the result
   against a list of what a service may use, and gives Compose that result and nothing else. Binds and volumes must be
-  ones the project had when adopted, with the same read-only setting; no volume or network is created.
+  ones the project had when adopted, with the same read-only setting; no named volume or network is created. A new
+  image that declares a `VOLUME` still gets an unnamed one from Docker.
 - **What a compromised control plane can do** on a host with updates on, and an agent whose Docker access allows it:
   everything above, and recreate adopted projects' containers from their adopted compose files on the image their tag
   or the kept earlier digest names. That creates containers, which run what that image holds. It can ask for updates

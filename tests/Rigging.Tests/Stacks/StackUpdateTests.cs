@@ -384,6 +384,7 @@ public sealed partial class StackOperationsTests
         var doc = JsonNode.Parse(Rendered())!;
         var step = doc["services"]!["server"]!.DeepClone();
         step["depends_on"] = null;
+        doc["services"]!["server"]!["depends_on"] = JsonNode.Parse("{\"migrate\":{\"condition\":\"service_completed_successfully\",\"required\":true}}");
         doc["services"]!["migrate"] = step;
         return doc.ToJsonString();
     }
@@ -416,6 +417,25 @@ public sealed partial class StackOperationsTests
         Assert.Contains("migrate was still running", done.Message, StringComparison.Ordinal);
         Assert.Single(_compose.Applied);
         Assert.Equal([(ContainerWrite.Start, IdOf("migrate"))], _writes.Made);
+    }
+
+    [Fact]
+    public async Task What_a_recreated_service_depends_on_is_remembered_though_compose_forgets_it()
+    {
+        var ops = await UpdatableAsync(() =>
+        {
+            _containers[0] = With(_containers[0], labels: new() { ["com.docker.compose.depends_on"] = "db:service_healthy:false" });
+        });
+        var plan = (await UpdateAsync(ops)).Plan!;
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+        Assert.True(done.Ok, done.Message);
+
+        // The database wasn't recreated, so Compose's own label for the new server is empty.
+        Assert.Equal(["server"], _compose!.Recreated.Single());
+        var server = _containers.Single(c => c.Compose!.Service == "server");
+        Assert.Equal("db:service_healthy:false", server.AllowedLabels["com.docker.compose.depends_on"]);
+        var stop = await ops.LifecycleAsync(AgentOps.StackStop, new StackArgs("immich", null, null, "admin"), TestContext.Current.CancellationToken);
+        Assert.Contains("Stops immich-server, then immich-db.", string.Join(" ", stop.Plan!.Steps), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -657,9 +677,16 @@ public sealed partial class StackOperationsTests
                 var old = test._containers[at];
                 var image = doc["services"]![service]!["image"]!.GetValue<string>();
                 var id = (++_made).ToString("x", System.Globalization.CultureInfo.InvariantCulture).PadLeft(64, 'c');
+                // As Compose labels it: "-" for the files (which the agent's allow-list leaves out), and with --no-deps only
+                // the dependencies recreated along with it. The agent's mapper then puts the rest back.
+                var labels = doc["services"]![service]!["labels"]!.AsObject()
+                    .ToDictionary(l => l.Key, l => l.Value!.GetValue<string>().Replace("$$", "$", StringComparison.Ordinal), StringComparer.Ordinal);
+                var depends = (doc["services"]![service]!["depends_on"] as JsonObject ?? [])
+                    .Where(d => services.Contains(d.Key)).Select(d => $"{d.Key}:{d.Value!["condition"]!.GetValue<string>()}:false");
+                labels["com.docker.compose.depends_on"] = string.Join(',', depends);
                 test._containers[at] = new(id, old.Name, ContainerState.Created, HealthState.None, old.RestartPolicy, old.Created,
                     new ImageInfo(image, image[(image.IndexOf('@', StringComparison.Ordinal) + 1)..]), old.Compose, [], [], old.Mounts, [],
-                    new Dictionary<string, string>(old.AllowedLabels) { ["io.rigging.managed"] = "true" }, old.Risk);
+                    ContainerMapper.Restored(labels), old.Risk);
                 test._docker.Runs(id, test._docker.ByDigest(image[(image.IndexOf('@', StringComparison.Ordinal) + 1)..]));
             }
 

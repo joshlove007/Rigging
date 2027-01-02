@@ -81,10 +81,13 @@ public sealed class ContainerMappingTests
         var container = JsonSerializer.Deserialize<DockerContainer>(
             """
             {"Id":"abc","Name":"/x","Config":{"Labels":{"com.docker.compose.project":"arr","com.docker.compose.service":"sonarr",
-             "com.docker.compose.project.config_files":"-","io.rigging.files":"/path/to/docker/arr/compose.yaml"}}}
+             "com.docker.compose.project.config_files":"-","io.rigging.files":"/path/to/docker/arr/compose.yaml",
+             "com.docker.compose.depends_on":"","io.rigging.depends_on":"db:service_healthy:false"}}}
             """, DockerJson.Default.DockerContainer)!;
 
-        Assert.Equal(["/path/to/docker/arr/compose.yaml"], ContainerMapper.Map(container, SonarrVolumes, null).Compose!.ConfigFiles);
+        var info = ContainerMapper.Map(container, SonarrVolumes, null);
+        Assert.Equal(["/path/to/docker/arr/compose.yaml"], info.Compose!.ConfigFiles);
+        Assert.Equal("db:service_healthy:false", info.AllowedLabels["com.docker.compose.depends_on"]);
     }
 
     [Fact]

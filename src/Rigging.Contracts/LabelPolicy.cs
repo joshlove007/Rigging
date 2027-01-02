@@ -27,6 +27,8 @@ public static partial class LabelPolicy
         ["io.rigging.plan"] = v => PlanHash().IsMatch(v),
         // The compose files of a container Rigging recreated: Compose itself only records "-" for those.
         ["io.rigging.files"] = IsSafePathList,
+        // Everything such a container depends on: Compose's label lists only what was recreated along with it.
+        ["io.rigging.depends_on"] = IsDependsOn,
         // The tag a container Rigging pinned to a digest still follows.
         ["io.rigging.follows"] = v => ImageName().IsMatch(v),
     };
