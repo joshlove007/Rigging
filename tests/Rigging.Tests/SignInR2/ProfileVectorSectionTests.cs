@@ -191,6 +191,18 @@ public sealed class ProfileVectorSectionTests
         var old = Claims(section, section.GetProperty("cases")[0], ++number);
         old["iat"] = (long)old["iat"]! - 330;
         Assert.Equal(HttpStatusCode.BadRequest, await LogoutAsync(fixture, Sign(fixture, old)));
+
+        // The same extra audience once the app trusts it; another one is still refused.
+        ship = fixture.App.Services.GetRequiredService<SignInSettings>().Provider("ship")!;
+        Assert.Null(await store.SaveAsync(ship with { TrustedAudiences = ["another-app"] }, null, create: false, "admin test", null, Ct));
+
+        var trusted = Claims(section, section.GetProperty("cases")[0], ++number);
+        trusted["aud"] = new JsonArray("rigging", "another-app");
+        Assert.Equal(HttpStatusCode.OK, await LogoutAsync(fixture, Sign(fixture, trusted)));
+
+        var third = Claims(section, section.GetProperty("cases")[0], ++number);
+        third["aud"] = new JsonArray("rigging", "another-app", "a-third-app");
+        Assert.Equal(HttpStatusCode.BadRequest, await LogoutAsync(fixture, Sign(fixture, third)));
     }
 
     // A case's claims over the base's (§7), with the vectors' issuer and clock moved to the fake provider's and now.
