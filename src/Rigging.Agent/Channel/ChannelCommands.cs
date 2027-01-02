@@ -315,7 +315,10 @@ internal static class ChannelCommands
                 () => UniFiConnections.List(connections), id => UniFiConnections.Open(connections, id), state.Directory);
             using var vpnRestart = new VpnRestart(
                 connections.Arcane, () => operations, ArcaneClient.CreateHandler(), jobs, Console.Out, TimeProvider.System);
-            var httpProbe = new HttpProbe(() => operations, Inventory.HostAddressReader.Live.Read);
+            var httpProbe = new HttpProbe(() => operations, Inventory.HostAddressReader.Live.Read)
+            {
+                Gateway = ct => operations is Inventory.AgentOperations docker ? docker.HostGatewayAsync(ct) : Task.FromResult<string?>(null),
+            };
             var channel = new AgentChannel(pairing, key, controlPlane!, operations, TimeProvider.System, Console.Out)
             {
                 Dns = dns,

@@ -1,3 +1,4 @@
+using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Rigging.Agent.Certificates;
@@ -50,15 +51,9 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
     // a container is its short id). Only labels for the disks, so any problem just leaves them out.
     public async Task<IReadOnlyDictionary<string, string>> OwnMountsAsync(CancellationToken ct)
     {
-        var self = Environment.GetEnvironmentVariable("HOSTNAME");
-        if (string.IsNullOrEmpty(self) || !ContainerId().IsMatch(self))
-            return new Dictionary<string, string>();
         try
         {
-            var container = await docker.GetJsonAsync($"/containers/{Uri.EscapeDataString(self)}/json", DockerJson.Default.DockerContainer, ct);
-            // With host networking the hostname is the host's, which could name some other container: only a
-            // container whose id starts with it is the agent's own.
-            if (container is null || !container.Id.StartsWith(self, StringComparison.Ordinal))
+            if (await OwnContainerAsync(ct) is not { } container)
                 return new Dictionary<string, string>();
             return (container.Mounts ?? []).Where(m => m is { Type: "bind" or "volume", Source.Length: > 0 })
                 .GroupBy(m => m.Destination, StringComparer.Ordinal)
@@ -67,6 +62,66 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
         catch (Exception e) when (IsItemFailure(e))
         {
             return new Dictionary<string, string>();
+        }
+    }
+
+    // The agent's own container, when it runs in one Docker knows. The hostname Docker gives a container is its short id;
+    // with host networking it's the host's, which could name some other container, so only a container whose id starts
+    // with it is taken.
+    private async Task<DockerContainer?> OwnContainerAsync(CancellationToken ct)
+    {
+        var self = OwnHostName();
+        if (string.IsNullOrEmpty(self) || !ContainerId().IsMatch(self))
+            return null;
+        var container = await docker.GetJsonAsync($"/containers/{Uri.EscapeDataString(self)}/json", DockerJson.Default.DockerContainer, ct);
+        return container is not null && container.Id.StartsWith(self, StringComparison.Ordinal) ? container : null;
+    }
+
+    /// <summary>The name this process's machine or container has (a test sets it).</summary>
+    internal Func<string?> OwnHostName { get; init; } = () => Environment.GetEnvironmentVariable("HOSTNAME");
+
+    /// <summary>The gateways this process routes through (a test sets them).</summary>
+    internal Func<IReadOnlyList<string>> DefaultGateways { get; init; } = Edge.EdgeOperations.DefaultGateways;
+
+    // The container's gateway on the network, only when it's the bridge's own address as the network records it.
+    private static string? BridgeAddress(DockerNetwork network, string? gateway) =>
+        IPAddress.TryParse(gateway, out var address)
+        && (network.IPAM?.Config ?? []).Any(c => IPAddress.TryParse(c?.Gateway?.Split('/')[0], out var own) && own.Equals(address))
+            ? gateway
+            : null;
+
+    // With inhibit_ipv4 Docker gives the bridge no address, so the "gateway" is whatever else has it. Docker reads the
+    // option as a boolean.
+    private static bool HostHasAddress(DockerNetwork network) =>
+        network.Options?.GetValueOrDefault("com.docker.network.bridge.inhibit_ipv4") is null or "0" or "f" or "F" or "false" or "FALSE" or "False";
+
+    /// <summary>
+    /// The Docker host's own address on a bridge network the agent's container is on: the way to the host's published
+    /// ports when its LAN address isn't known. Only what Docker says about this container and that network; null when
+    /// the agent isn't in such a container, or Docker can't say.
+    /// </summary>
+    public async Task<string?> HostGatewayAsync(CancellationToken ct)
+    {
+        try
+        {
+            if ((await OwnContainerAsync(ct))?.NetworkSettings?.Networks is not { } attached)
+                return null;
+            var networks = await docker.GetJsonAsync("/networks", DockerJson.Default.IReadOnlyListDockerNetwork, ct) ?? [];
+            var routed = DefaultGateways();
+            // Only a bridge's own address is the host: on macvlan and ipvlan the gateway is the router, so it can be on a
+            // bridge told to give the host no address, and Docker can be told to send a bridge's containers elsewhere
+            // (default-gateway). An internal network can't reach what other networks publish.
+            return networks
+                .Where(n => n is { Driver: "bridge", Internal: false, Name: not null } && attached.ContainsKey(n.Name) && HostHasAddress(n))
+                .Select(n => BridgeAddress(n, attached[n.Name!]?.Gateway))
+                .Where(g => IPAddress.TryParse(g, out var address) && LanAddresses.IsLan(address))
+                .OrderByDescending(g => routed.Contains(g!, StringComparer.Ordinal))
+                .ThenBy(g => g, StringComparer.Ordinal)
+                .FirstOrDefault();
+        }
+        catch (Exception e) when (IsItemFailure(e) || e is HttpRequestException)
+        {
+            return null;
         }
     }
 

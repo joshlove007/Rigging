@@ -26,10 +26,11 @@ public sealed class HttpProbeTests
         FakeDocker.Container("web", "nginx:1", ports: [new PortBinding(hostIp, hostPort, containerPort, protocol)], state: state);
 
     private static HttpProbe Probe(ContainerInfo container, List<IPEndPoint> dialed, TcpListener? server = null,
-        string[]? addresses = null, TimeSpan? timeout = null) =>
+        string[]? addresses = null, TimeSpan? timeout = null, string? gateway = null) =>
         new(() => new FakeDocker { Containers = () => [container] }, () => addresses ?? [Lan])
         {
             TargetTimeout = timeout ?? TimeSpan.FromSeconds(5),
+            Gateway = _ => Task.FromResult(gateway),
             Connect = async (endpoint, ct) =>
             {
                 lock (dialed)
@@ -167,6 +168,68 @@ public sealed class HttpProbeTests
 
         Assert.Equal(HttpProbeOutcome.NoAddress, answer.Outcome);
         Assert.Empty(dialed);
+    }
+
+    private const string Bridge = "172.20.0.1";
+
+    [Theory]
+    [InlineData("0.0.0.0")]
+    [InlineData("")]
+    public async Task Without_a_LAN_address_a_port_on_every_address_is_asked_at_the_hosts_bridge_address(string hostIp)
+    {
+        var requests = new ConcurrentQueue<string>();
+        using var server = Serve(requests, Reply("HTTP/1.1 204 No Content\r\n\r\n"));
+        var container = App(hostIp);
+        var dialed = new List<IPEndPoint>();
+        var probe = Probe(container, dialed, server, addresses: [], gateway: Bridge);
+
+        Assert.Equal(204, (await AskAsync(probe, container)).StatusCode);
+        Assert.Equal([new IPEndPoint(IPAddress.Parse(Bridge), 8080)], dialed);
+        Assert.Contains($"Host: {Bridge}:8080\r\n", Assert.Single(requests), StringComparison.Ordinal);
+    }
+
+    // Through the bridge, nothing says whether one of the host's other addresses is its LAN one.
+    [Theory]
+    [InlineData("192.168.1.10", HttpProbeOutcome.NoAddress)]
+    [InlineData(Bridge, HttpProbeOutcome.NoAddress)]
+    [InlineData("::", HttpProbeOutcome.NoAddress)]
+    [InlineData("127.0.0.1", HttpProbeOutcome.NotPublished)]
+    public async Task Through_the_bridge_a_port_on_one_address_is_not_asked(string hostIp, HttpProbeOutcome outcome)
+    {
+        var container = App(hostIp);
+        var probe = new HttpProbe(() => new FakeDocker { Containers = () => [container] }, () => [])
+        {
+            Connect = (_, _) => throw new InvalidOperationException("nothing is dialed"),
+            Gateway = _ => Task.FromResult<string?>(Bridge),
+        };
+
+        Assert.Equal(outcome, (await AskAsync(probe, container)).Outcome);
+    }
+
+    [Fact]
+    public async Task A_refusal_through_the_bridge_says_nothing_about_the_app()
+    {
+        var container = App();
+        var probe = new HttpProbe(() => new FakeDocker { Containers = () => [container] }, () => [])
+        {
+            Connect = (_, _) => throw new SocketException((int)SocketError.ConnectionRefused),
+            Gateway = _ => Task.FromResult<string?>(Bridge),
+        };
+
+        Assert.Equal(HttpProbeOutcome.Unreachable, (await AskAsync(probe, container)).Outcome);
+    }
+
+    [Fact]
+    public async Task With_a_LAN_address_the_bridge_is_not_looked_for()
+    {
+        var container = App();
+        var probe = new HttpProbe(() => new FakeDocker { Containers = () => [container] }, () => [Lan])
+        {
+            Connect = (_, _) => throw new SocketException((int)SocketError.ConnectionRefused),
+            Gateway = _ => throw new InvalidOperationException("not asked"),
+        };
+
+        Assert.Equal(HttpProbeOutcome.Refused, (await AskAsync(probe, container)).Outcome);
     }
 
     [Theory]

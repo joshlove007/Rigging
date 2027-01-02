@@ -277,7 +277,7 @@ internal sealed partial class EdgeOperations(
         }
     }
 
-    private static IReadOnlyList<string> DefaultGateways()
+    internal static IReadOnlyList<string> DefaultGateways()
     {
         try
         {

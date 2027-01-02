@@ -47,8 +47,10 @@ quietly switch to its own probe, so two systems never disagree about the same ap
 
 A narrow agent operation, in line with CONTRIBUTING.md:
 
-- Targets only the host's own LAN addresses and the app's published ports, taken from the agent's inventory, never a
-  URL the control plane sends.
+- Targets only the host's own addresses and the app's published ports, taken from the agent's own inventory and from
+  Docker, never a URL or address the control plane sends. That's the host's LAN addresses. Where the agent knows none,
+  it's the host's address on a Docker bridge network the agent is on, and only for ports published on every address; a
+  connection that fails there says nothing about the app.
 - Plain GET, no redirects followed, no credentials, cookies or custom headers sent.
 - Returns the status code and timing only, never the body.
 - Uses the health path Rig already stores per app (#80), or `/` when none is set.
