@@ -42,7 +42,8 @@ internal static partial class ComposeRedactor
                 walk.Remember(value);
             }
 
-            var root = ComposeYaml.Parse(compose);
+            // Compose skips a byte order mark, so it's no part of the first key here either.
+            var root = ComposeYaml.Parse(compose.TrimStart('\uFEFF'));
             if (root is not ComposeYaml.Map map)
             {
                 return null;
@@ -79,7 +80,9 @@ internal static partial class ComposeRedactor
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         var names = new List<string>();
         var secrets = new List<string>();
-        var lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        // Without byte order marks: one may start the text, or each file where several were put together.
+        var lines = text.Replace("\r\n", "\n", StringComparison.Ordinal).Replace("\n\uFEFF", "\n", StringComparison.Ordinal)
+            .TrimStart('\uFEFF').Split('\n');
         for (var i = 0; i < lines.Length && names.Count < 500; i++)
         {
             if (EnvLine().Match(lines[i]) is not { Success: true } line)

@@ -126,7 +126,7 @@ internal sealed class StepUp(
 
     /// <summary>
     /// A sign-in this recent counts for an account with no password or authenticator here, when its provider doesn't ask
-    /// again: signing out and in always works.
+    /// again: signing out and in always works. Not with SHIP, which always asks again.
     /// </summary>
     public static readonly TimeSpan RecentSignIn = TimeSpan.FromMinutes(10);
 
@@ -211,6 +211,15 @@ internal sealed class StepUp(
         return await SessionAsync(db, sessionId, ct) is { } valid
             && _grants.TryGetValue((valid.Session.Id, scope), out var at) && Within(at, GrantLifetime);
     }
+
+    /// <summary>
+    /// Whether a provider's <c>auth_time</c> is a sign-in made for the confirm that began at <paramref name="started"/>:
+    /// later than that, with no allowance before it. More than the clock allowance ahead of <paramref name="now"/> counts
+    /// as no time. This is stricter than an ordinary sign-in's rule, as the suite's shared confirm has it.
+    /// </summary>
+    internal static bool SignedInFor(long? authTime, DateTimeOffset started, DateTimeOffset now) =>
+        // In whole seconds, which for a whole auth_time is the same as comparing the exact times.
+        authTime is { } at && at > started.ToUnixTimeSeconds() && at <= (now + IdTokenRules.Skew).ToUnixTimeSeconds();
 
     /// <summary>How the admin of this session confirms it's them.</summary>
     public async Task<StepUpNeed> HowAsync(string? sessionId, CancellationToken ct)
@@ -343,8 +352,9 @@ internal sealed class StepUp(
     /// sign in now (SSO on and not switched since <paramref name="startedAt"/>, not deprovisioned or signed out there
     /// since, still granted by the group mapping, access not taken away), is for the session admin's own link at that
     /// provider, meets the provider's second-factor rule, and is a sign-in made since it was asked for
-    /// (<paramref name="signedInAgain"/>). A provider that didn't ask again is let through only for an account with no
-    /// password or authenticator here, signed in to Rigging in the last ten minutes. A provider never answers the frame
+    /// (<paramref name="signedInAgain"/>). A provider other than SHIP that didn't ask again is let through only for an
+    /// account with no password or authenticator here, signed in to Rigging in the last ten minutes. A SHIP confirm always
+    /// takes a new sign-in. A provider never answers the frame
     /// guard's ask (<see cref="ConfirmScope.InFrame"/>). The caller has checked the ID token.
     /// </summary>
     internal async Task<bool> ConfirmProviderAsync(
@@ -362,7 +372,7 @@ internal sealed class StepUp(
                 l => l.AdminId == admin.Id && l.Provider == provider.Id && l.Issuer == provider.Issuer && l.Subject == subject, ct)
             : null;
         var granted = provider.GroupMappings.Count > 0 ? GroupMapping.Role(provider.GroupMappings, groups) is not null : link?.Grant == LinkGrants.Cli;
-        var recent = admin.TotpSecretProtected is null && admin.PasswordHash is null
+        var recent = provider.Preset != "ship" && admin.TotpSecretProtected is null && admin.PasswordHash is null
             && Within(valid.Session.CreatedAt, RecentSignIn);
         var problem = scope.InFrame ? "not from inside another site"
             : link is null ? "another person signed in"

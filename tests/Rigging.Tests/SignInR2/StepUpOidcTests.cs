@@ -197,6 +197,46 @@ public sealed class StepUpOidcTests(OidcFixture fixture) : IClassFixture<OidcFix
     }
 
     [Fact]
+    public async Task A_confirm_at_SHIP_takes_a_new_sign_in_even_just_after_signing_in()
+    {
+        var (client, session) = await SignedInAsync("guid-stepup-9");
+        using var _ = client;
+        // The hours are over, but the session itself is only seconds old.
+        await using (var scope = fixture.App.Services.CreateAsyncScope())
+        {
+            await scope.ServiceProvider.GetRequiredService<RiggingDb>().AdminSessions.Where(s => s.Id == session)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.ConfirmedAt, (DateTimeOffset?)null), Ct);
+        }
+
+        fixture.Ship.Claims = c =>
+        {
+            c["groups"] = new[] { "Rigging-Admins" }; c["acr"] = "mfa"; c["amr"] = new[] { "pwd", "mfa" };
+            c["auth_time"] = DateTimeOffset.UtcNow.ToUnixTimeSeconds() - 5;
+        };
+        var (window, back) = await ConfirmAsync(client, session, "guid-stepup-9");
+        using var __ = back;
+
+        Assert.False(window.Confirmed);
+        Assert.False(await AllowsAsync(session));
+    }
+
+    [Theory]
+    [InlineData(-30, false)]
+    [InlineData(-1, false)]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    [InlineData(65, true)]
+    [InlineData(66, false)]
+    [InlineData(null, false)]
+    public void A_confirm_takes_a_sign_in_later_than_its_start_and_no_more_than_a_minute_ahead(int? secondsFromStart, bool expected)
+    {
+        // Started half a second into a second, answered five seconds later: 65 seconds from the start is 60 ahead of now.
+        var started = new DateTimeOffset(2027, 1, 1, 12, 0, 0, 500, TimeSpan.Zero);
+
+        Assert.Equal(expected, StepUp.SignedInFor(started.ToUnixTimeSeconds() + secondsFromStart, started, started.AddSeconds(5)));
+    }
+
+    [Fact]
     public async Task A_sign_in_counts_only_when_the_provider_says_a_second_factor_was_used_then()
     {
         fixture.Ship.Claims = c => { c["groups"] = new[] { "Rigging-Admins" }; c["acr"] = "mfa"; };
