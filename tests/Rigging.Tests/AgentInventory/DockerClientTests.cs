@@ -156,11 +156,16 @@ public sealed class DockerClientTests
     [InlineData("bridge", true, "172.20.0.1", null)]
     [InlineData("bridge", false, "", null)]
     [InlineData("bridge", false, "203.0.113.1", null)]
-    public async Task The_hosts_address_is_the_gateway_of_a_bridge_the_agent_is_on(string driver, bool isolated, string gateway, string? expected)
+    [InlineData("bridge", false, "192.168.1.1", null, "true")]
+    [InlineData("bridge", false, "192.168.1.1", null, "1")]
+    [InlineData("bridge", false, "172.20.0.1", "172.20.0.1", "false")]
+    public async Task The_hosts_address_is_the_gateway_of_a_bridge_the_agent_is_on(
+        string driver, bool isolated, string gateway, string? expected, string? inhibited = null)
     {
         var id = "0123456789ab" + new string('0', 52);
         var self = $$$$$"""{"Id":"{{{{{id}}}}}","NetworkSettings":{"Networks":{"mine":{"Gateway":"{{{{{gateway}}}}}"}}}}""";
-        var networks = $$"""[{"Name":"mine","Driver":"{{driver}}","Internal":{{(isolated ? "true" : "false")}}},{"Name":"other","Driver":"bridge"}]""";
+        var options = inhibited is null ? "null" : $$"""{"com.docker.network.bridge.inhibit_ipv4":"{{inhibited}}"}""";
+        var networks = $$"""[{"Name":"mine","Driver":"{{driver}}","Internal":{{(isolated ? "true" : "false")}},"Options":{{options}} },{"Name":"other","Driver":"bridge"}]""";
         using var client = new DockerClient(new StubHandler((request, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
         {
             Content = new StringContent(request.RequestUri!.AbsolutePath.EndsWith("/networks", StringComparison.Ordinal) ? networks : self),

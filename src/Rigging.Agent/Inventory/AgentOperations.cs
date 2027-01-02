@@ -83,6 +83,11 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
     /// <summary>The gateways this process routes through (a test sets them).</summary>
     internal Func<IReadOnlyList<string>> DefaultGateways { get; init; } = Edge.EdgeOperations.DefaultGateways;
 
+    // With inhibit_ipv4 Docker gives the bridge no address, so the "gateway" is whatever else has it. Docker reads the
+    // option as a boolean.
+    private static bool HostHasAddress(DockerNetwork network) =>
+        network.Options?.GetValueOrDefault("com.docker.network.bridge.inhibit_ipv4") is null or "0" or "f" or "F" or "false" or "FALSE" or "False";
+
     /// <summary>
     /// The Docker host's own address on a bridge network the agent's container is on: the way to the host's published
     /// ports when its LAN address isn't known. Only what Docker says about this container and that network; null when
@@ -96,10 +101,10 @@ internal sealed partial class AgentOperations(DockerClient docker, TimeProvider 
                 return null;
             var networks = await docker.GetJsonAsync("/networks", DockerJson.Default.IReadOnlyListDockerNetwork, ct) ?? [];
             var routed = DefaultGateways();
-            // Only a bridge's gateway is the host: on macvlan and ipvlan it's the router. An internal network can't reach
-            // what other networks publish.
+            // Only a bridge's gateway is the host: on macvlan and ipvlan it's the router, and so it can be on a bridge told
+            // to give the host no address. An internal network can't reach what other networks publish.
             return networks
-                .Where(n => n is { Driver: "bridge", Internal: false, Name: not null } && attached.ContainsKey(n.Name))
+                .Where(n => n is { Driver: "bridge", Internal: false, Name: not null } && attached.ContainsKey(n.Name) && HostHasAddress(n))
                 .Select(n => attached[n.Name!]?.Gateway)
                 .Where(g => IPAddress.TryParse(g, out var address) && LanAddresses.IsLan(address))
                 .OrderByDescending(g => routed.Contains(g!, StringComparer.Ordinal))

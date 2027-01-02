@@ -215,7 +215,10 @@ internal sealed class DockerImageConfig
     public IReadOnlyList<string>? ExposedPorts { get; init; }
 }
 
-/// <summary>From <c>/networks</c>: a network's name and its IPAM subnets. Its options and labels are never read.</summary>
+/// <summary>
+/// From <c>/networks</c>: a network's name and its IPAM subnets. Of its options only whether its gateway address is on the
+/// host is read, and of its labels Compose's project; neither is ever reported.
+/// </summary>
 internal sealed class DockerNetwork
 {
     public string? Id { get; init; }
@@ -225,6 +228,7 @@ internal sealed class DockerNetwork
     public IReadOnlyDictionary<string, string>? Labels { get; init; }
     public string? Driver { get; init; }
     public bool Internal { get; init; }
+    public IReadOnlyDictionary<string, string>? Options { get; init; }
     public DockerIpam? IPAM { get; init; }
 }
 
