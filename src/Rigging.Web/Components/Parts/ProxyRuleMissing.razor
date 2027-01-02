@@ -1,0 +1,20 @@
+@* What to do when a host's Docker socket proxy is older than something the agent reads with it. *@
+<p class="rg-small">This host's Docker socket proxy doesn't let the agent read @Reading yet.</p>
+<p class="rg-small">
+    A host set up with <a class="rg-link" href="/hosts">Add host</a>: run Add host again with this host's name, and run the
+    new command there. Tick <strong>Let Rigging start and stop apps</strong> again if the host had it, or this takes it away.
+</p>
+<p class="rg-small">
+    A host run from a compose file: add this line to the proxy's <code>command:</code>, then start the proxy again.
+</p>
+<CopyBox Value="@SocketProxyRules.ComposeLine(Rule)" Label="@($"Socket proxy rule for {Reading}")" />
+
+@code {
+    /// <summary>What can't be read, as it goes in the sentence.</summary>
+    [Parameter, EditorRequired]
+    public string Reading { get; set; } = "";
+
+    /// <summary>One of <see cref="SocketProxyRules"/>.</summary>
+    [Parameter, EditorRequired]
+    public string Rule { get; set; } = "";
+}
