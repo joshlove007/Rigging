@@ -420,7 +420,14 @@ internal sealed partial class StackOperations(
         {
             foreach (var dir in env.Path.StartsWith('/') ? [""] : projectDirs)
             {
-                Track(ContainerMapper.NormalizePath(env.Path.StartsWith('/') ? env.Path : dir + "/" + env.Path), env.Required);
+                var path = ContainerMapper.NormalizePath(env.Path.StartsWith('/') ? env.Path : dir + "/" + env.Path);
+                // Named like a compose file or not, it's an environment file, unless Docker says a container was made from it.
+                if (!composeFiles.Contains(path, StringComparer.Ordinal))
+                {
+                    composePaths.Remove(path);
+                }
+
+                Track(path, env.Required);
             }
         }
 

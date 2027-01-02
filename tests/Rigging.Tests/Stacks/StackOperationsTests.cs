@@ -47,10 +47,11 @@ public sealed partial class StackOperationsTests : IDisposable
         }
     }
 
-    private static ContainerInfo Container(string id, string name, string service, string image, RiskFlags? risk = null, string project = "immich") =>
+    private static ContainerInfo Container(string id, string name, string service, string image, RiskFlags? risk = null, string project = "immich",
+        string? composeFile = null) =>
         new(id, name, ContainerState.Running, HealthState.None, "unless-stopped", DateTimeOffset.UnixEpoch,
             new ImageInfo(image, "sha256:" + new string('1', 64)),
-            new ComposeInfo(project, service, Folder + "/" + project, [Folder + "/" + project + "/compose.yaml"], null),
+            new ComposeInfo(project, service, Folder + "/" + project, [composeFile ?? Folder + "/" + project + "/compose.yaml"], null),
             [], [], [new MountInfo(MountKind.Bind, "/data", Folder + "/" + project + "/data", null, null, null, false)], [],
             new Dictionary<string, string>(), risk ?? new RiskFlags(false, false, false, false, false, []));
 
@@ -258,6 +259,53 @@ public sealed partial class StackOperationsTests : IDisposable
 
         Assert.NotEmpty(Assert.Single(diff).Lines);
         Assert.DoesNotContain("CanaryWord77x", JsonSerializer.Serialize(diff), StringComparison.Ordinal);
+    }
+
+    // A credential blanked by its name somewhere, and the same literal with nothing to mark it in the other version.
+    [Theory]
+    [InlineData("labels:\n      homepage.widget.password: 90817263", true)]
+    [InlineData("labels:\n      homepage.widget.password: 90817263", false)]
+    [InlineData("labels:\n      - homepage.widget.password=90817263", true)]
+    [InlineData("x_settings:\n      api_token: 90817263", false)]
+    [InlineData("command: [\"serve\", \"--password\", \"90817263\"]", true)]
+    [InlineData("command: serve --db-password=90817263", false)]
+    [InlineData("environment:\n      DATABASE_URL: postgres://app:90817263@db/app", true)]
+    [InlineData("environment:\n      DB_PASSWORD: ${DB_PASSWORD:-90817263}", true)]
+    [InlineData("labels:\n      app.token: ${APP_TOKEN:-90817263}", false)]
+    [InlineData("command: [\"serve\", \"--password=${P:-90817263}\"]", false)]
+    [InlineData("image: x\nsecrets:\n  db_pw:\n    content: \"90817263\"", true)]
+    public void A_credential_blanked_anywhere_is_blanked_wherever_else_it_turns_up(string marked, bool markedFirst)
+    {
+        var withMark = $"services:\n  a:\n    {marked}\n";
+        const string Bare = "services:\n  a:\n    command: [\"serve\", \"90817263\"]\n";
+
+        var diff = markedFirst ? Diff("/a/compose.yaml", withMark, Bare) : Diff("/a/compose.yaml", Bare, withMark);
+
+        Assert.NotEmpty(Assert.Single(diff).Lines);
+        Assert.DoesNotContain("90817263", JsonSerializer.Serialize(diff), StringComparison.Ordinal);
+        // The export, which reads one file at a time here.
+        Assert.DoesNotContain("90817263",
+            ComposeRedactor.Redact(withMark + "  b:\n    command: [\"serve\", \"90817263\"]\n"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task An_environment_file_named_like_a_compose_file_is_compared_by_name()
+    {
+        await AllowFolder();
+        var project = Folder + "/immich/project.conf";
+        var env = Folder + "/immich/compose.yaml";
+        _containers = [Container(ServerId, "immich-server", "server", "ghcr.io/immich-app/immich-server", composeFile: project)];
+        _files[project] = "services:\n  server:\n    env_file: compose.yaml\n";
+        _files[env] = "APP_SETTING: CanaryOld\n";
+        var ops = Ops();
+        var adopted = await AdoptAsync(ops);
+        Assert.True(adopted.Ok, adopted.Message);
+        _files[env] = "APP_SETTING: CanaryNew\n";
+
+        var plan = (await ops.AdoptAsync(new("immich"), TestContext.Current.CancellationToken)).Plan!;
+
+        Assert.Equal(["~ APP_SETTING has a new value"], Assert.Single(plan.Diffs!).Lines);
+        Assert.DoesNotContain("Canary", JsonSerializer.Serialize(plan), StringComparison.Ordinal);
     }
 
     [Theory]

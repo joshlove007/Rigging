@@ -113,13 +113,12 @@ internal sealed partial class StackOperations
     }
 
     // A file is compared line by line only when it's a compose file on both sides; anything else by variable names, which
-    // never shows a value. An older copy didn't note which is which: then today's compose files say.
+    // never shows a value. An older copy didn't note which is which: then today's compose files say, and one that's gone
+    // since is compared by name.
     private static HashSet<string> ComposeAmong(Snapshot kept, Snapshot now)
     {
         var today = now.Compose?.ToHashSet(StringComparer.Ordinal) ?? [];
-        var before = kept.Compose?.ToHashSet(StringComparer.Ordinal)
-            ?? kept.Files.Keys.Where(p => today.Contains(p) || ComposeNames.Concat(OverrideNames).Contains(Path.GetFileName(p)))
-                .ToHashSet(StringComparer.Ordinal);
+        var before = kept.Compose?.ToHashSet(StringComparer.Ordinal) ?? today;
         return kept.Files.Keys.Union(now.Files.Keys, StringComparer.Ordinal)
             .Where(p => (!kept.Files.ContainsKey(p) || before.Contains(p)) && (!now.Files.ContainsKey(p) || today.Contains(p)))
             .ToHashSet(StringComparer.Ordinal);
