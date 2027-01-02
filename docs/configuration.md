@@ -924,6 +924,26 @@ out-of-memory flag need an agent from this release; an older one still gets the 
 clears the out-of-memory flag when a container starts again, so one that is restarted straight away shows as "keeps
 restarting" (if it happens often enough) rather than "ran out of memory".
 
+## CPU and memory
+
+An app's page shows the CPU and memory each of its running containers uses now, and asks the host again every 10 seconds
+while the page is open. CPU is the share of the whole host. Memory leaves out the file cache, as `docker stats` does, and
+is set against the container's limit (the host's memory when it has none). Nothing is stored, and Rigging reads no logs
+and runs nothing inside a container.
+
+The agent gets it from Docker's stats (`GET /containers/{id}/stats`). A host added with **Add host** from this release on
+has the socket proxy rule for it. A host added earlier doesn't, and the page says so:
+
+- **Set up with Add host** (there's no compose file): run **Hosts > Add host** again with the host's name and run the new
+  command there. Tick **Let Rigging start and stop apps** again if the host had it, or running it again takes that away.
+- **Run from a compose file:** add this line to the proxy's `command:`, next to the other `-allowGET` lines:
+
+```yaml
+      - '-allowGET=(/v[\d.]+)?/containers/[a-f0-9]{64}/stats'
+```
+
+Then recreate the proxy (`docker compose up -d`). It needs an agent from this release too.
+
 ## VPN containers
 
 **VPN** lists the VPN containers on your hosts: every gluetun, and another VPN client (its image name says VPN or

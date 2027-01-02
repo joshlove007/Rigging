@@ -17,6 +17,15 @@ public static class SocketProxyRules
     /// <summary>Marks a proxy the Add host command made, so it may be replaced by one with other rules.</summary>
     public const string Label = "io.rigging.proxy";
 
+    /// <summary>
+    /// CPU and memory of one container, by its full id only. Added after the first hosts were set up, so a proxy there
+    /// doesn't have it until someone adds the line (<see cref="ComposeLine"/>).
+    /// </summary>
+    public const string Stats = @"-allowGET=(/v[\d.]+)?/containers/[a-f0-9]{64}/stats";
+
+    /// <summary>A rule as a line of the proxy's <c>command:</c> in a Compose file.</summary>
+    public static string ComposeLine(string rule) => $"- '{rule}'";
+
     /// <summary>Every call the agent reads Docker with. Without the write rules, this is the whole list.</summary>
     public static readonly IReadOnlyList<string> Read =
     [
@@ -27,6 +36,7 @@ public static class SocketProxyRules
         @"-allowGET=(/v[\d.]+)?/containers/json",
         @"-allowGET=(/v[\d.]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/json",
         @"-allowGET=(/v[\d.]+)?/containers/[a-zA-Z0-9][a-zA-Z0-9_.-]*/changes",
+        Stats,
         @"-allowGET=(/v[\d.]+)?/volumes/[a-zA-Z0-9][a-zA-Z0-9_.-]*",
         @"-allowGET=(/v[\d.]+)?/images/sha256:[a-f0-9]{64}/json",
         @"-allowGET=(/v[\d.]+)?/networks",
