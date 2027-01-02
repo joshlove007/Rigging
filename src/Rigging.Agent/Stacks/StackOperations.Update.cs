@@ -309,10 +309,11 @@ internal sealed partial class StackOperations
         string Current(string service, IReadOnlyList<string> running) =>
             known[service].Digest is { } was && running.Contains(was, StringComparer.Ordinal) ? was : running[0];
 
-        // One service is updated with the steps that run before it on the same image: it mustn't start without them.
-        var asked = args.Service is null ? null : model.StepsBefore(args.Service)
-            .Where(s => model.Find(s)?.Image is { } image && image == model.Find(args.Service)?.Image)
-            .Append(args.Service).ToHashSet(StringComparer.Ordinal);
+        // One service is updated with every step on its image, whether or not it says it waits for one: a worker often
+        // only waits for the database, and would run the new version against data the step hasn't changed yet.
+        var asked = args.Service is null ? null : services
+            .Where(s => model.IsStep(s.Name) && SameRepository(s.Image, model.Find(args.Service)?.Image))
+            .Select(s => s.Name).Append(args.Service).ToHashSet(StringComparer.Ordinal);
 
         // A service that can't be updated is left as it is and said so; asked for by name, that's a refusal.
         var left = new List<string>();
@@ -516,13 +517,19 @@ internal sealed partial class StackOperations
             return No(cant + unready);
         }
 
-        // Starting a new version without a step that has to run before it could leave its data half changed.
+        // Starting a new version without a step that has to run before it could leave its data half changed. Asked for by
+        // name, that's every step on its image. One that changes has to run too, and may have nothing running to wait for it.
+        bool Missing(string step) => cannot.ContainsKey(step) || !ofService.ContainsKey(step)
+            || (swaps.TryGetValue(step, out var moved) && moved.From != moved.To && !starting.Contains(step));
         foreach (var swap in ordered.Where(s => s.From != s.To && starting.Contains(s.Service)))
         {
-            if (model.StepsBefore(swap.Service).FirstOrDefault(step => cannot.ContainsKey(step) && !model.IsOptional(step)
-                && model.Find(step)?.Image == swap.Image) is { } step)
+            if (model.StepsBefore(swap.Service).Concat(asked ?? []).FirstOrDefault(step => model.IsStep(step) && !model.IsOptional(step)
+                && SameRepository(model.Find(step)?.Image, swap.Image) && Missing(step)) is { } step)
             {
-                return No(cant + $"{swap.Service} waits for {step} to finish, and {step} can't be updated with it. {cannot[step]}");
+                var reason = cannot.GetValueOrDefault(step) ?? (ofService.ContainsKey(step)
+                    ? "Nothing running waits for it, so it wouldn't run. Start what does first."
+                    : "It has no container: run docker compose up once, then accept the changes.");
+                return No(cant + $"{step} is a step on the same image as {swap.Service}, and can't be updated with it. {reason}");
             }
         }
 
@@ -1021,7 +1028,11 @@ internal sealed partial class StackOperations
                 var service = c.Compose!.Service;
                 // Only what's running or about to be is waited for: a dependency left stopped stays so. Going back, nor is
                 // one that wasn't recreated: the version before ran beside it as it is, and mustn't be left stopped for it.
-                var waits = model.Needs(service)
+                // A step further back that runs now is waited for too: what's in between may be up already, and hold nothing.
+                var further = model.StepsBefore(service)
+                    .Where(s => update.Starting.Contains(s) && !model.Needs(service).Any(n => n.Service == s && n.Condition == Dependency.Completed))
+                    .Select(s => new Dependency(s, Dependency.Completed, Required: !model.IsOptional(s)));
+                var waits = model.Needs(service).Concat(further)
                     .Where(n => toNew || services.Contains(n.Service))
                     // A step it can't do without has to have ended well, whether it runs now or ran before.
                     .Where(n => (n.Condition == Dependency.Completed && n.Required)
@@ -1424,6 +1435,10 @@ internal sealed partial class StackOperations
             throw new AgentRefusal($"Stopped: Rigging may no longer change {project}.");
         }
     }
+
+    // Two ways of writing one repository are one: postgres:16 and docker.io/library/postgres:16.
+    private static bool SameRepository(string? image, string? other) =>
+        image is not null && other is not null && ProtectedImages.Repository(image) == ProtectedImages.Repository(other);
 
     private static HashSet<string> Names(InventorySnapshot inventory) =>
         (inventory.Networks ?? []).Select(n => n.Name).ToHashSet(StringComparer.Ordinal);

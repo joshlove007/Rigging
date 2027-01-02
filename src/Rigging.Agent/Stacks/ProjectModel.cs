@@ -33,16 +33,28 @@ internal sealed class ProjectModel(IReadOnlyList<RenderedService> services)
     public bool IsOptional(string service) => IsStep(service) &&
         !services.Any(s => s.Needs.Any(n => n.Service == service && n.Required));
 
-    /// <summary>The steps that have to finish before this one starts, and before those, and so on.</summary>
+    /// <summary>
+    /// The steps that have to finish before this one starts: any awaited to have ended by it, or by anything it needs in
+    /// any way, however far back.
+    /// </summary>
     public IReadOnlySet<string> StepsBefore(string service)
     {
         var steps = new HashSet<string>(StringComparer.Ordinal);
+        var seen = new HashSet<string>(StringComparer.Ordinal) { service };
         var left = new Stack<string>([service]);
         while (left.TryPop(out var next))
         {
-            foreach (var need in Needs(next).Where(n => n.Condition == Dependency.Completed && steps.Add(n.Service)))
+            foreach (var need in Needs(next))
             {
-                left.Push(need.Service);
+                if (need.Condition == Dependency.Completed)
+                {
+                    steps.Add(need.Service);
+                }
+
+                if (seen.Add(need.Service))
+                {
+                    left.Push(need.Service);
+                }
             }
         }
 

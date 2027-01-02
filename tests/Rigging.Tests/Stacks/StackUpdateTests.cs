@@ -994,6 +994,160 @@ public sealed partial class StackOperationsTests
         }
     }
 
+    // A worker on the same image as the step and the server. It says it needs the server, or nothing at all.
+    private void WithWorker()
+    {
+        WithStep();
+        var server = _containers[0];
+        var id = new string('7', 64);
+        _containers.Add(new(id, "immich-worker", ContainerState.Running, HealthState.None, server.RestartPolicy, server.Created, server.Image,
+            new ComposeInfo("immich", "worker", server.Compose!.WorkingDir, server.Compose.ConfigFiles, null), [], [], server.Mounts, [],
+            new Dictionary<string, string>(), server.Risk));
+        _docker.Runs(id, "server-old");
+    }
+
+    private static string RenderedWithWorker(bool needsServer, Action<JsonNode>? step = null)
+    {
+        var doc = JsonNode.Parse(RenderedWithStep(step))!;
+        var worker = doc["services"]!["server"]!.DeepClone();
+        worker["depends_on"] = JsonNode.Parse(needsServer ? "{\"server\":{\"condition\":\"service_started\",\"required\":true}}" : "{}");
+        doc["services"]!["worker"] = worker;
+        return doc.ToJsonString();
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_worker_isnt_updated_or_rolled_back_alone_past_the_step_on_its_image(bool needsServer)
+    {
+        var ops = await UpdatableAsync(WithWorker);
+        _compose!.Rendered = RenderedWithWorker(needsServer);
+
+        var alone = await UpdateAsync(ops, service: "worker");
+        Assert.False(alone.Ok);
+        Assert.Contains("migrate would run the new version while server", alone.Message, StringComparison.Ordinal);
+        Assert.Empty(_docker.Pulled);
+
+        var all = (await UpdateAsync(ops)).Plan!;
+        var done = await FinishedAsync(await UpdateAsync(ops, all.Hash));
+        Assert.True(done.Ok, done.Message);
+
+        var back = await UpdateAsync(ops, op: AgentOps.StackRollback, service: "worker");
+        Assert.False(back.Ok);
+        Assert.Contains("migrate would run the version before while server", back.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("two replicas", "can't be updated with it. The compose files ask for 2")]
+    [InlineData("no container", "migrate is a step on the same image as worker")]
+    public async Task A_worker_isnt_updated_without_a_step_that_cant_come_with_it(string trouble, string why)
+    {
+        var ops = await UpdatableAsync(() =>
+        {
+            WithWorker();
+            if (trouble == "no container")
+            {
+                _containers.RemoveAll(c => c.Compose!.Service == "migrate");
+            }
+        });
+        _compose!.Rendered = RenderedWithWorker(false, step =>
+        {
+            if (trouble == "two replicas")
+            {
+                step["deploy"] = JsonNode.Parse("{\"replicas\":2}");
+            }
+        });
+
+        var reply = await UpdateAsync(ops, service: "worker");
+
+        Assert.False(reply.Ok);
+        Assert.Null(reply.Plan);
+        Assert.Contains(why, reply.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // With the server stopped nothing running waits for the step, unless the worker needs the server.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_worker_beside_a_stopped_server_is_updated_only_if_the_step_still_runs(bool needsServer)
+    {
+        var ops = await UpdatableAsync(() =>
+        {
+            WithWorker();
+            _containers[0] = With(_containers[0], ContainerState.Exited);
+        });
+        _compose!.Rendered = RenderedWithWorker(needsServer);
+        var reply = await UpdateAsync(ops, service: "worker");
+
+        if (!needsServer)
+        {
+            Assert.False(reply.Ok);
+            Assert.Contains("so it wouldn't run", reply.Message, StringComparison.Ordinal);
+            return;
+        }
+
+        var done = await FinishedAsync(await UpdateAsync(ops, reply.Plan!.Hash, service: "worker"));
+        Assert.True(done.Ok, done.Message);
+        Assert.Equal([(ContainerWrite.Start, IdOf("migrate")), (ContainerWrite.Start, IdOf("worker"))], _writes.Made);
+    }
+
+    // The step's image is the server's repository written another way: another tag of it.
+    [Fact]
+    public async Task One_service_takes_a_step_on_its_repository_though_its_image_is_written_differently()
+    {
+        var ops = await UpdatableAsync(WithStep);
+        _registry.Tags["/v2/immich-app/immich-server/manifests/v1.120-cli"] = "sha256:" + new string('5', 64);
+        _compose!.Rendered = RenderedWithStep(step => step["image"] = ServerRepo + ":v1.120-cli");
+        var reply = await UpdateAsync(ops, service: "server");
+
+        Assert.False(reply.Ok);
+        Assert.Contains("would end up on different versions", reply.Message, StringComparison.Ordinal);
+    }
+
+    // The server needs the database, and only the database waits for the migration.
+    private static string RenderedChain()
+    {
+        var doc = JsonNode.Parse(RenderedWithStep())!;
+        doc["services"]!["server"]!["depends_on"]!.AsObject().Remove("migrate");
+        doc["services"]!["db"]!["depends_on"] = JsonNode.Parse("{\"migrate\":{\"condition\":\"service_completed_successfully\",\"required\":true}}");
+        doc["services"]!["migrate"]!.AsObject().Remove("depends_on");
+        return doc.ToJsonString();
+    }
+
+    [Fact]
+    public async Task A_step_further_back_runs_and_finishes_first_both_ways()
+    {
+        var ops = await UpdatableAsync(WithStep);
+        _compose!.Rendered = RenderedChain();
+        var plan = (await UpdateAsync(ops, service: "server")).Plan!;
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash, service: "server"));
+
+        Assert.True(done.Ok, done.Message);
+        Assert.Equal(["migrate", "server"], _compose.Recreated.Single());
+        Assert.Equal([(ContainerWrite.Start, IdOf("migrate")), (ContainerWrite.Start, IdOf("server"))], _writes.Made);
+
+        _writes.Made.Clear();
+        var back = (await UpdateAsync(ops, op: AgentOps.StackRollback, service: "server")).Plan!;
+        var returned = await FinishedAsync(await UpdateAsync(ops, back.Hash, AgentOps.StackRollback, service: "server"));
+
+        Assert.True(returned.Ok, returned.Message);
+        Assert.Equal([(ContainerWrite.Start, IdOf("migrate")), (ContainerWrite.Start, IdOf("server"))], _writes.Made);
+    }
+
+    [Fact]
+    public async Task A_service_isnt_started_while_a_step_further_back_still_works()
+    {
+        var ops = await UpdatableAsync(WithStep);
+        _compose!.Rendered = RenderedChain();
+        _stepEnds = false;
+        var plan = (await UpdateAsync(ops, service: "server")).Plan!;
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash, service: "server"));
+
+        Assert.False(done.Ok);
+        Assert.Contains("migrate was still running", done.Message, StringComparison.Ordinal);
+        Assert.Equal([(ContainerWrite.Start, IdOf("migrate"))], _writes.Made);
+    }
+
     // The server on this image restarts again between any two looks.
     private void KeepsRestarting(string image)
     {
