@@ -53,7 +53,8 @@
                     {
                         <li>
                             Let the agent read the host's report: make the folder, add this line under the agent's volumes in
-                            its compose file (with <code>docker run</code>, as a <code>-v</code> option), and start it again.
+                            its compose file (with <code>docker run</code>, as a <code>-v</code> option), start it again and press
+                            Check again.
                             <CopyBox Value="- /path/to/docker/rigging/host-evidence:/host-evidence:ro" Label="Agent volume" />
                         </li>
                     }
@@ -63,11 +64,18 @@
                         would do first, change <code>DRY_RUN=0</code> to <code>DRY_RUN=1</code> and run it by hand. Then run it once.
                         <CopyBox Value="@script" Label="Start-up script" Multiline="true" />
                     </li>
-                    <li>
-                        Make a second root task that runs this every five minutes, and run it once.
-                        <CopyBox Value="@(report.EvidenceScript ?? "")" Label="Report script" Multiline="true" />
-                    </li>
-                    <li>Come back and press Check again.</li>
+                    @if (report.EvidenceScript is { } evidence)
+                    {
+                        <li>
+                            Make a second root task that runs this every five minutes, and run it once.
+                            <CopyBox Value="@evidence" Label="Report script" Multiline="true" />
+                        </li>
+                        <li>Come back and press Check again.</li>
+                    }
+                    else
+                    {
+                        <li>The second script, which reports back, appears here once the agent has that folder.</li>
+                    }
                 </ol>
                 <p class="rg-small">To take the rule away again, run this as root and remove the start-up task:</p>
                 <CopyBox Value="@(report.UndoScript ?? "")" Label="Undo script" Multiline="true" />

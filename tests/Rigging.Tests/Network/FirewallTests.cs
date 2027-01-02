@@ -218,6 +218,27 @@ public sealed class FirewallTests
     }
 
     [Fact]
+    public void The_report_script_is_offered_only_for_a_folder_the_agent_really_has()
+    {
+        Assert.Null(FirewallPlanner.EvidenceScript(null));
+        Assert.Null(FirewallPlanner.EvidenceScript("/data/'; reboot; '"));
+        Assert.Contains("DIR='/volume1/docker/rigging/host evidence'", FirewallPlanner.EvidenceScript("/volume1/docker/rigging/host evidence"),
+            StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task The_report_script_writes_what_the_agent_reads()
+    {
+        var script = FirewallPlanner.EvidenceScript("/tmp/x")!.Replace("DIR='/tmp/x'", "DIR='out'", StringComparison.Ordinal)
+            .Replace("/proc/sys/kernel/random/boot_id", "boot", StringComparison.Ordinal);
+
+        var run = await ShellAsync(script);
+
+        Assert.True(run.Exit == 0, run.Error);
+        Assert.Equal(["rigging-firewall 1", "boot b1", "time 1000", "-N RIGGING-DIRECT-1"], run.Report);
+    }
+
+    [Fact]
     public void A_report_is_read_only_when_root_alone_can_write_it()
     {
         var folder = Directory.CreateTempSubdirectory("rigging-evidence-").FullName;
@@ -242,7 +263,7 @@ public sealed class FirewallTests
         }
     }
 
-    private sealed record Shell(int Exit, string Output, string Error, List<string> Calls);
+    private sealed record Shell(int Exit, string Output, string Error, List<string> Calls, string[] Report);
 
     // Shell functions stand in for the commands, so nothing on the machine running the test is read or changed.
     private static async Task<Shell> ShellAsync(string script, string routes = Routes, string addresses = Addresses)
@@ -255,10 +276,12 @@ public sealed class FirewallTests
             Put("addresses", addresses);
             Put("routes", routes);
             Put("calls", "");
+            Put("boot", "b1");
             Put("run.sh", """
                 id() { echo 0; }
                 modprobe() { :; }
                 insmod() { :; }
+                chown() { :; }
                 date() { echo 1000; }
                 ip() { case "$*" in "-4 -o addr show") cat addresses ;; "-4 route show table all") cat routes ;; *) return 1 ;; esac; }
                 iptables() {
@@ -296,7 +319,8 @@ public sealed class FirewallTests
                 await process.WaitForExitAsync(TestContext.Current.CancellationToken);
                 var calls = (await File.ReadAllLinesAsync(Path.Combine(folder, "calls"), TestContext.Current.CancellationToken))
                     .Where(l => l.Length > 0).ToList();
-                return new Shell(process.ExitCode, await output, await error, calls);
+                var written = Path.Combine(folder, "out", FirewallEvidence.FileName);
+                return new Shell(process.ExitCode, await output, await error, calls, File.Exists(written) ? File.ReadAllLines(written) : []);
             }
         }
         finally

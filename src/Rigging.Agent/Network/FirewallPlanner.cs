@@ -322,12 +322,17 @@ internal static partial class FirewallPlanner
 
         """).ReplaceLineEndings("\n");
 
-    /// <summary>The report for the agent to read, written where only root can change it.</summary>
-    internal static string EvidenceScript(string? hostFolder)
+    /// <summary>
+    /// The report for the agent to read, written where only root can change it; null until the agent says which host
+    /// folder that is, since a script with a made-up path would write where nothing reads.
+    /// </summary>
+    internal static string? EvidenceScript(string? folder)
     {
-        var folder = hostFolder is { Length: > 1 and <= 400 } && hostFolder[0] == '/' && hostFolder.All(c => !char.IsControl(c) && c != '\'')
-            ? hostFolder
-            : "/path/to/docker/rigging/host-evidence";
+        if (folder is not { Length: > 1 and <= 400 } || folder[0] != '/' || folder.Any(c => char.IsControl(c) || c == '\''))
+        {
+            return null;
+        }
+
         return $"""
             #!/bin/sh
             # Tells Rigging what the firewall really holds. Run as root every five minutes.
