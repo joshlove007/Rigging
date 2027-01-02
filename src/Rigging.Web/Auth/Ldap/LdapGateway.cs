@@ -125,6 +125,13 @@ internal class LdapGateway(LdapCertificateAuthority? authority = null)
     /// <summary>The blocking work behind <see cref="BindAsync"/>, on its worker thread. Virtual for tests of the wait.</summary>
     internal virtual LdapBindResult Bind(LdapSettings settings, string name, string password, LdapLookup? lookup, CancellationToken cancellationToken)
     {
+        // A name with an empty password is an "unauthenticated" bind (RFC 4513 §5.1.2), which Active Directory answers with
+        // success without checking anything. Never sent, whoever asks (OwnWaters sign-in profile §4).
+        if (name.Length > 0 && password.Length == 0)
+        {
+            return new LdapBindResult(LdapBindStatus.InvalidCredentials, "An empty password is never sent to the directory");
+        }
+
         var (hosts, port, useSsl) = settings.Endpoints();
         if (hosts.Length == 0)
         {

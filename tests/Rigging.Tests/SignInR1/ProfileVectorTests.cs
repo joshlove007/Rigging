@@ -16,10 +16,10 @@ public sealed class ProfileVectorTests
         [.. Vectors.GetProperty("objectGuid").EnumerateArray().Select(c => c.GetProperty("name").GetString()!)];
 
     [Fact]
-    public void The_copy_is_profile_1_1()
+    public void The_copy_is_profile_1_3()
     {
         Assert.Equal("suite-sign-in", Vectors.GetProperty("profile").GetString());
-        Assert.Equal("1.1", Vectors.GetProperty("version").GetString());
+        Assert.Equal("1.3", Vectors.GetProperty("version").GetString());
     }
 
     [Theory]

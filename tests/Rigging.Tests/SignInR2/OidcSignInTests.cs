@@ -599,6 +599,7 @@ public sealed class ProfileVectorR2Tests
         var claims = Merge(baseCase.GetProperty("claims"), testCase, "claims");
         var admin = (testCase.TryGetProperty("admin", out var a) ? a : baseCase.GetProperty("admin")).GetBoolean();
         var maxAgeElement = testCase.TryGetProperty("maxAge", out var m) ? m : baseCase.GetProperty("maxAge");
+        var prompt = testCase.TryGetProperty("prompt", out var p) ? p.GetString() : null;
         var expect = new IdTokenExpectations(
             context.GetProperty("issuer").GetString()!,
             context.GetProperty("clientId").GetString()!,
@@ -606,7 +607,8 @@ public sealed class ProfileVectorR2Tests
             context.GetProperty("nonce").GetString(),
             DateTimeOffset.FromUnixTimeSeconds(context.GetProperty("now").GetInt64()),
             maxAgeElement.ValueKind == JsonValueKind.Number ? maxAgeElement.GetInt64() : null,
-            admin);
+            admin,
+            RequestedAt: prompt == "login" ? DateTimeOffset.FromUnixTimeSeconds(testCase.GetProperty("requestedAt").GetInt64()) : null);
 
         var refusal = IdTokenRules.Refusal(header, claims, expect);
 
