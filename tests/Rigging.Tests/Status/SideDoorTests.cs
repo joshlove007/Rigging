@@ -145,7 +145,7 @@ public sealed class SideDoorTests
     public void No_open_port_warns_about_older_Docker_and_a_port_Docker_picks_is_not_port_0()
     {
         var quiet = Row("db", Inv.Container("db", ports: [Inv.Port("127.0.0.1", 5432, 5432)]));
-        var stopped = Row("web", Inv.Container("web", ports: [Inv.Port("0.0.0.0", 0, 80)]));
+        var stopped = Row("web", Inv.Container("web", ports: [Inv.Port("0.0.0.0", 0, 80)], state: ContainerState.Exited));
 
         Assert.Contains("older than version 28", SideDoor.Preview(quiet, [quiet], []).Text, StringComparison.Ordinal);
         var text = SideDoor.Preview(stopped, [stopped], []).Text;
@@ -205,6 +205,31 @@ public sealed class SideDoorTests
         var needed = new SideDoorNeeded([new Uri("https://Rigging.example.com/")], []);
 
         Assert.Equal(SideDoorState.CantClose, SideDoor.Preview(routed, [routed], [], needed: needed).State);
+    }
+
+    [Fact]
+    public void A_stopped_apps_configured_ports_are_not_called_open()
+    {
+        var app = Row("web", Inv.Container("web", ports: [Inv.Port("0.0.0.0", 8080, 80)], state: ContainerState.Exited));
+
+        var preview = SideDoor.Preview(app, [app], []);
+
+        Assert.Equal(SideDoorState.NoOpenPorts, preview.State);
+        Assert.Contains("Once it starts, anyone on your network can open port 8080", preview.Text, StringComparison.Ordinal);
+        Assert.Single(preview.Ports);
+    }
+
+    [Fact]
+    public void Only_the_gate_itself_is_left_out_of_who_loses_a_network()
+    {
+        var app = Row("web", Inv.Container("web", ports: [Inv.Port("0.0.0.0", 80, 80)], networks: [Inv.Net("proxy")]));
+        var portal = Row("portal",
+            Inv.Container("homeport", "ghcr.io/joshlove007/homeport:1", project: "portal", service: "homeport", networks: [Inv.Net("proxy")]),
+            Inv.Container("portal-helper", project: "portal", service: "helper", networks: [Inv.Net("proxy")]));
+        var gateOnly = Row("gate", Inv.Container("gate", "ghcr.io/joshlove007/homeport:1", networks: [Inv.Net("proxy")]));
+
+        Assert.Equal(["portal"], Assert.Single(SideDoor.Preview(app, [app, portal], Bridges("proxy")).Shared).Apps);
+        Assert.Empty(SideDoor.Preview(app, [app, gateOnly], Bridges("proxy")).Shared);
     }
 
     private static NetworkInfo[] Bridges(params string[] names) => [.. names.Select(n => new NetworkInfo(n, [], "bridge"))];

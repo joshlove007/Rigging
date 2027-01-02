@@ -36,9 +36,7 @@ public static class SideDoor
             .ToList();
 
         var mine = app.Containers.Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
-        var others = hostApps
-            .Where(a => a.Status.AppId != app.Status.AppId && !a.Containers.Any(c => IsGate(c, edgeContainer)))
-            .ToList();
+        var others = hostApps.Where(a => a.Status.AppId != app.Status.AppId).ToList();
         var attached = app.Containers
             .SelectMany(c => c.Networks)
             .Select(n => n.Name)
@@ -49,7 +47,9 @@ public static class SideDoor
         var used = attached
             .Select(network => new SideDoorNetwork(network,
                 [.. others
-                    .Where(a => a.Containers.Any(c => !mine.Contains(c.Id) && c.Networks.Any(n => n.Name == network)))
+                    // The gate gets a network of its own; anything else in its project loses this one like the rest.
+                    .Where(a => a.Containers.Any(c =>
+                        !mine.Contains(c.Id) && !IsGate(c, edgeContainer) && c.Networks.Any(n => n.Name == network)))
                     .Select(a => a.Status.Name)
                     .Order(StringComparer.OrdinalIgnoreCase)]))
             .Where(n => n.Apps.Count > 0)
@@ -68,7 +68,9 @@ public static class SideDoor
         var unclear = attached.FirstOrDefault(name =>
             networks?.FirstOrDefault(n => n.Name == name)?.Driver is not ("bridge" or "overlay" or "macvlan" or "ipvlan"));
 
-        var open = ports.Where(p => !p.HostOnly).Select(p => p.HostPort).Distinct().ToList();
+        // A stopped container's ports are the ones it's set to publish, not ones that are open now.
+        var open = Published(app.Containers.Where(IsUp));
+        var later = Published(app.Containers.Where(c => !IsUp(c)));
         var blocker = Blocker(app, hostApps, networks, edgeContainer, needed);
         var state = blocker is not null ? SideDoorState.CantClose
             : app.Containers.Any(c => !c.Inspected) ? SideDoorState.Unknown
@@ -84,6 +86,8 @@ public static class SideDoor
             SideDoorState.Unknown =>
                 $"Rigging doesn't know what kind of network {unclear} is, so it can't tell whether the app sits on your network directly.",
             SideDoorState.Open => $"Anyone on your network can open {Ports(open)} directly, without HomePort's sign-in.",
+            _ when later.Count > 0 =>
+                $"Nothing is published while it's stopped. Once it starts, anyone on your network can open {Ports(later)} directly, without HomePort's sign-in.",
             _ => "No port is published to your network."
                 + (used.Count > 0 ? " Other apps that share a network with it can still reach it." : "")
                 + " On a Docker older than version 28, devices on your network may still reach it directly.",
@@ -93,6 +97,12 @@ public static class SideDoor
             state, text, ports, shared, joined, app.Containers.All(c => c.Compose is not null),
             state == SideDoorState.Open ? unclear : null);
     }
+
+    private static bool IsUp(ContainerInfo container) =>
+        container.State is ContainerState.Running or ContainerState.Paused or ContainerState.Restarting;
+
+    private static List<int> Published(IEnumerable<ContainerInfo> containers) =>
+        [.. containers.SelectMany(c => c.Ports).Where(p => !p.IsLoopback).Select(p => p.HostPort).Distinct().Order()];
 
     // Docker picks the port of a stopped container that names none, which is reported as 0.
     private static string Ports(List<int> open)
