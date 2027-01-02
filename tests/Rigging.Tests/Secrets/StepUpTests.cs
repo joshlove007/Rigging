@@ -347,57 +347,45 @@ public sealed class StepUpTests
         Assert.False(await stepUp.AllowsNewAsync(session, ConfirmScope.ForSubmit("apps.delete"), Ct));
     }
 
-    // Framed where covering can't be seen, a provider can't be asked. Rigging's own authenticator answers instead, but
-    // only where sign-in still uses it: the provider's rule falls back on it.
+    // The suite's standard: an account with its own second factor here confirms with it, wherever it signed in from.
+    // Signing in at the provider again stays as the other way.
     [Theory]
-    [InlineData(1, true)]
-    [InlineData(0, false)]
-    [InlineData(2, false)]
-    public async Task A_provider_account_answers_the_frame_guards_ask_with_its_own_authenticator_when_sign_in_uses_it(
-        int rule, bool counts)
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task A_provider_account_with_an_authenticator_confirms_with_it_under_every_rule(int rule)
     {
         var (factory, session, secret, stepUp) = await ProviderAccountAsync("finn", (TwoFactorRule)rule, withTotp: true);
         await using var _ = factory;
-        var ask = ConfirmScope.ForSubmit("apps.delete");
 
-        Assert.Equal(counts ? StepUpWay.Code : StepUpWay.Provider, (await stepUp.HowAsync(session, ask, Ct)).Way);
-        Assert.Equal(counts, await stepUp.ConfirmCodeAsync(session, WebAuthSupport.CodeNow(secret), ask, null, Ct));
-        Assert.Equal(counts, await stepUp.AllowsNewAsync(session, ask, Ct));
-        Assert.False(await stepUp.AllowsNewAsync(session, ask, Ct));
-        // Anywhere else it still signs in at the provider again.
-        Assert.Equal(StepUpWay.Provider, (await stepUp.HowAsync(session, Ct)).Way);
-        Assert.False(await stepUp.ConfirmCodeAsync(session, WebAuthSupport.CodeNow(secret), ConfirmGroup.Recovery, null, Ct));
+        Assert.Equal(new StepUpNeed(StepUpWay.Code, "Microsoft", "entra"), await stepUp.HowAsync(session, Ct));
+        Assert.True(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, Ct));
+        Assert.True(await stepUp.ConfirmCodeAsync(session, WebAuthSupport.CodeNow(secret), ConfirmGroup.Recovery, null, Ct));
+        // Like any confirm, it starts the hours.
+        Assert.False(await stepUp.NeedsAskingAsync(session, ConfirmGroup.HostControl, Ct));
+        Assert.True(await stepUp.AllowsAsync(session, ConfirmGroup.HostControl, Ct));
     }
 
-    // The code stands in for the provider for the one framed change, not for the hours after it.
     [Fact]
-    public async Task A_provider_accounts_framed_code_covers_that_change_and_starts_no_hours()
+    public async Task A_provider_accounts_code_answers_the_frame_guards_ask()
     {
-        var (factory, session, secret, stepUp) = await ProviderAccountAsync("hana", TwoFactorRule.ProviderOrTotp, withTotp: true);
+        var (factory, session, secret, stepUp) = await ProviderAccountAsync("hana", TwoFactorRule.Provider, withTotp: true);
         await using var _ = factory;
-        Assert.True(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, Ct));
-        Assert.True(await stepUp.ConfirmCodeAsync(
-            session, WebAuthSupport.CodeNow(secret), ConfirmScope.ForSubmit("apps.delete"), null, Ct));
-        var page = new FramedSubmits(null!, TimeProvider.System) { Sees = true };
-        FramedSubmit.Enter(page);
-        try
-        {
-            page.ConfirmedAnew("apps.delete");
-            page.Report("apps.delete", GuardPass.Confirmed);
-            Assert.True(page.Take("apps.delete"));
-            // A group that follows the setting takes the confirm made for this click.
-            Assert.False(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, Ct));
-            Assert.True(await stepUp.AllowsAsync(session, ConfirmGroup.Recovery, Ct));
-        }
-        finally
-        {
-            FramedSubmit.Leave();
-        }
+        var ask = ConfirmScope.ForSubmit("apps.delete");
 
-        // The next change, at the top level, asks at the provider.
-        Assert.True(await stepUp.NeedsAskingAsync(session, ConfirmGroup.Recovery, Ct));
-        Assert.False(await stepUp.AllowsAsync(session, ConfirmGroup.Recovery, Ct));
-        Assert.Equal(StepUpWay.Provider, (await stepUp.HowAsync(session, Ct)).Way);
+        Assert.True(await stepUp.ConfirmCodeAsync(session, WebAuthSupport.CodeNow(secret), ask, null, Ct));
+        Assert.True(await stepUp.AllowsNewAsync(session, ask, Ct));
+        Assert.False(await stepUp.AllowsNewAsync(session, ask, Ct));
+    }
+
+    [Fact]
+    public async Task With_its_provider_switched_off_a_provider_account_still_has_its_own_code()
+    {
+        var (factory, session, secret, stepUp) = await ProviderAccountAsync("ines", TwoFactorRule.Provider, withTotp: true, enabled: false);
+        await using var _ = factory;
+
+        Assert.Equal(new StepUpNeed(StepUpWay.Code), await stepUp.HowAsync(session, Ct));
+        Assert.True(await stepUp.ConfirmCodeAsync(session, WebAuthSupport.CodeNow(secret), ConfirmGroup.Recovery, null, Ct));
     }
 
     [Fact]
@@ -405,14 +393,13 @@ public sealed class StepUpTests
     {
         var (factory, session, _, stepUp) = await ProviderAccountAsync("gwen", TwoFactorRule.ProviderOrTotp, withTotp: false);
         await using var _ = factory;
-        var ask = ConfirmScope.ForSubmit("apps.delete");
 
-        Assert.Equal(StepUpWay.Provider, (await stepUp.HowAsync(session, ask, Ct)).Way);
-        Assert.False(await stepUp.ConfirmCodeAsync(session, "123456", ask, null, Ct));
+        Assert.Equal(StepUpWay.Provider, (await stepUp.HowAsync(session, Ct)).Way);
+        Assert.False(await stepUp.ConfirmCodeAsync(session, "123456", ConfirmScope.ForSubmit("apps.delete"), null, Ct));
     }
 
     private static async Task<(RiggingFactory Factory, string Session, byte[] Secret, StepUp StepUp)> ProviderAccountAsync(
-        string name, TwoFactorRule rule, bool withTotp)
+        string name, TwoFactorRule rule, bool withTotp, bool enabled = true)
     {
         var factory = new RiggingFactory();
         _ = factory.CreateClient();
@@ -424,7 +411,7 @@ public sealed class StepUpTests
         }));
         factory.Services.GetRequiredService<SignInSettings>().UseProviders(new Dictionary<string, SignInProvider>
         {
-            ["entra"] = SignInSettings.NewProvider("entra", "entra") with { Enabled = true, TwoFactor = rule },
+            ["entra"] = SignInSettings.NewProvider("entra", "entra") with { Enabled = enabled, TwoFactor = rule },
         });
         return (factory, session, secret, factory.Services.GetRequiredService<StepUp>());
     }

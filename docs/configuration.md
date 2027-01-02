@@ -312,15 +312,15 @@ the setting:
 - Inside another site (docked in HomePort) the same rules apply. A browser that can't run all of Rigging's checks in a
   frame asks for a new code for each change there.
 - An account that confirms at its sign-in provider can't do that at the provider in such a frame. If it also has
-  Rigging's authenticator and its provider falls back on it (`TwoFactor` is `provider-or-totp`), it types that code
-  there, for that change only: it doesn't start the hours. Otherwise Rigging offers **Open in Rigging**, and the change
-  is made in Rigging's own tab.
+  Rigging's authenticator it types that code there. Otherwise Rigging offers **Open in Rigging**, and the change is made
+  in Rigging's own tab.
 - Restoring an older database never weakens the setting. Rigging keeps a copy of it in `confirm-its-you.json` in the
   data folder, and at start keeps the stronger of the two for the setting and for each group. The settings card says so.
-- **How you confirm:** a code from your authenticator app, or an unused recovery code. If your second factor comes from
-  your sign-in provider, you sign in there again in a small window (`prompt=login`, `max_age=0`); if the browser blocks
-  it, the box has a button that opens it. A provider that doesn't send a newer `auth_time` is refused, except for an
-  account with no password or authenticator in Rigging that signed in within the last 10 minutes.
+- **How you confirm:** if your account has Rigging's authenticator, a code from it, or an unused recovery code, wherever
+  you signed in from. If your provider proved the second factor when you signed in, you can sign in there again instead,
+  and without an authenticator in Rigging that's the only way. It opens in a small window (`prompt=login`, `max_age=0`);
+  if the browser blocks it, the box has a button that opens it. A provider that doesn't send a newer `auth_time` is
+  refused, except for an account with no password or authenticator in Rigging that signed in within the last 10 minutes.
 - **Separate confirms that aren't part of this setting:** **Link my account** on your account page (it proves you own the
   other account), your current password when you change your password, email or recovery codes, the code from a test
   alert that activates a host's alert target, and approving a change on the host's command line.

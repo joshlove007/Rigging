@@ -69,6 +69,31 @@ public sealed class StepUpOidcTests(OidcFixture fixture) : IClassFixture<OidcFix
     }
 
     [Fact]
+    public async Task An_account_that_also_has_an_authenticator_here_can_still_confirm_at_the_provider()
+    {
+        var (client, session) = await SignedInAsync("guid-stepup-6");
+        using var _ = client;
+        await ForgetAsync(session);
+        await using (var scope = fixture.App.Services.CreateAsyncScope())
+        {
+            // An authenticator kept from before the account was linked: asked for first, and not the only way.
+            await scope.ServiceProvider.GetRequiredService<RiggingDb>().Admins.Where(a => a.UserName == "guid-stepup-6")
+                .ExecuteUpdateAsync(s => s.SetProperty(a => a.TotpSecretProtected, "kept"), Ct);
+        }
+
+        var stepUp = fixture.App.Services.GetRequiredService<StepUp>();
+        var need = await stepUp.HowAsync(session, Ct);
+        Assert.Equal((StepUpWay.Code, "SHIP", "ship"), (need.Way, need.ProviderName, need.ProviderId));
+        var window = stepUp.OpenWindow(session, ConfirmGroup.Recovery);
+        using var start = await client.GetAsync(new Uri(StepUp.WindowPath(window, "ship"), UriKind.Relative), Ct);
+        var callback = new Uri(fixture.Ship.Authorize(start.Headers.Location!, "guid-stepup-6"));
+        using var back = await client.GetAsync(new Uri(callback.PathAndQuery, UriKind.Relative), Ct);
+
+        Assert.True(window.Confirmed);
+        Assert.True(await AllowsAsync(session));
+    }
+
+    [Fact]
     public async Task Another_person_or_an_old_sign_in_at_the_provider_doesnt_confirm_it()
     {
         var (client, session) = await SignedInAsync("guid-stepup-2");

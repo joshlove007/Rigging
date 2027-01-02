@@ -1,6 +1,7 @@
 @using Rigging.Web.Auth
 @* The "Confirm it's you" dialog, opened by IConfirmGate: an authenticator or recovery code, or a fresh sign-in at the
-   admin's provider in a small window. Words from OwnWaters docs/suite/confirm-its-you.md. *@
+   admin's provider in a small window (both, the code first, for an account that has both). Words from OwnWaters
+   docs/suite/confirm-its-you.md. *@
 @implements IDisposable
 @inject StepUp StepUp
 @inject CircuitClient Client
@@ -35,13 +36,22 @@
                                OnClick="@(() => Guard.RunAsync("step-up", ConfirmAsync))">Confirm</MudButton>
                 </div>
             </div>
-            @if (_need.ProviderName is not null)
+            @if (_need.ProviderName is not null && Scope.InFrame)
             {
-                @* Only in a frame, for a provider account that also has Rigging's authenticator. *@
                 <p class="rg-muted rg-small mt-3">
                     This is the code for Rigging, not one from @_need.ProviderName. Without it,
                     <a href="@OwnPage" target="_blank" rel="noopener">open Rigging in its own tab</a> and make the change there.
                 </p>
+            }
+            else if (_need.ProviderName is not null)
+            {
+                @* Outside the code's block: the frame guard takes a click there as sending the code. *@
+                <p class="rg-muted rg-small mt-3">
+                    This is the code for Rigging, not one from @_need.ProviderName. Without it, sign in to
+                    @_need.ProviderName again, in a small window.
+                </p>
+                <MudButton Variant="Variant.Text" Color="Color.Primary" Href="@_url" Target="_blank" rel="noopener"
+                           data-rg-confirm-window="true">Open the sign-in window</MudButton>
             }
         }
         else if (_need.Way == StepUpWay.Provider && Scope.InFrame)
@@ -109,8 +119,8 @@
 
     protected override async Task OnInitializedAsync()
     {
-        var need = await StepUp.HowAsync(SessionId, Scope, _cts.Token);
-        if (need.Way == StepUpWay.Provider && !Scope.InFrame)
+        var need = await StepUp.HowAsync(SessionId, _cts.Token);
+        if (need.ProviderId is not null && !Scope.InFrame)
         {
             _window = StepUp.OpenWindow(SessionId, Scope);
             _window.Answered += Answered;
@@ -130,7 +140,8 @@
             await _field.FocusAsync();
         }
 
-        if (_opened || _url is null)
+        // Where a code works too, the window waits for its button.
+        if (_opened || _url is null || _need?.Way != StepUpWay.Provider)
         {
             return;
         }

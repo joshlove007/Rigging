@@ -54,10 +54,20 @@
                 <button type="submit" class="rg-button">Confirm</button>
             </form>
         }
-        else
+        @if (_windowUrl is not null)
         {
-            <p data-rg-confirm-reload>Sign in to @need.ProviderName again, in a small window. This page carries on by itself.</p>
-            <a class="rg-button rg-button-link" href="@_windowUrl" target="_blank" rel="noopener" data-rg-confirm-window>Open the sign-in window</a>
+            <p data-rg-confirm-reload>
+                @if (need.Way == StepUpWay.Code)
+                {
+                    <text>That's the code for Rigging, not one from @need.ProviderName. Without it, sign</text>
+                }
+                else
+                {
+                    <text>Sign</text>
+                }
+                in to @need.ProviderName again, in a small window. This page carries on by itself.
+            </p>
+            <a class="rg-button rg-button-link @(need.Way == StepUpWay.Code ? "rg-button-secondary" : null)" href="@_windowUrl" target="_blank" rel="noopener" data-rg-confirm-window>Open the sign-in window</a>
             <a class="rg-button rg-button-secondary rg-button-link" href="@request.PagePath">Check again</a>
             <script type="module" src="js/confirm.js"></script>
         }
@@ -254,7 +264,7 @@
             {
                 (_stepUp, _refusal) = (null, "Rigging can't confirm it's you for this session. Sign out, sign in again, then open this link again.");
             }
-            else if (_stepUp.Way == StepUpWay.Provider)
+            else if (_stepUp.ProviderId is not null)
             {
                 _windowUrl = StepUp.WindowPath(StepUp.OpenWindow(session, pairing), _stepUp.ProviderId!);
             }
