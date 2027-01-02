@@ -94,6 +94,36 @@ public sealed class DiskUsageTests
         Assert.Equal(1, docker.Asked);
     }
 
+    [Fact]
+    public async Task Measuring_again_is_followed_to_its_end_and_a_failure_keeps_the_figures_from_before()
+    {
+        var docker = new Daemon();
+        using var operations = docker.Operations(TimeSpan.FromMilliseconds(20));
+        var first = await operations.DiskUsageAsync(false, Ct);
+        while (first.Measuring)
+        {
+            first = await operations.DiskUsageAsync(false, Ct);
+        }
+
+        var gate = new TaskCompletionSource();
+        (docker.Hold, docker.Status) = (gate.Task, HttpStatusCode.InternalServerError);
+        Assert.True((await operations.DiskUsageAsync(true, Ct)).Measuring);
+        var asked = await operations.DiskUsageAsync(false, Ct);
+        Assert.True(asked.Measuring);
+        Assert.Equal(5000, asked.Images.Bytes);
+
+        gate.SetResult();
+        var done = await operations.DiskUsageAsync(false, Ct);
+        while (done.Measuring)
+        {
+            done = await operations.DiskUsageAsync(false, Ct);
+        }
+
+        Assert.NotNull(done.Problem);
+        Assert.Equal(5000, done.Images.Bytes);
+        Assert.Equal(2, docker.Asked);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.Forbidden, true)]
     [InlineData(HttpStatusCode.MethodNotAllowed, true)]
@@ -165,9 +195,9 @@ public sealed class DiskUsageTests
     {
         private int _asked;
 
-        public HttpStatusCode Status { get; init; } = HttpStatusCode.OK;
+        public HttpStatusCode Status { get; set; } = HttpStatusCode.OK;
 
-        public Task Hold { get; init; } = Task.CompletedTask;
+        public Task Hold { get; set; } = Task.CompletedTask;
 
         public int Asked => Volatile.Read(ref _asked);
 

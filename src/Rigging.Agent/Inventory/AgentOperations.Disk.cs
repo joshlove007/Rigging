@@ -40,10 +40,16 @@ internal sealed partial class AgentOperations
         Task<DiskUsageReport> task;
         lock (diskLock)
         {
-            if (!force && LastDisk() is { } last)
-                return last;
-            if (!force && measuring is null or { IsCompleted: true } && failed is { } bad && time.GetUtcNow() - bad.At < DiskRetry)
-                return measured is { } old ? old with { Problem = bad.Report.Problem } : bad.Report;
+            // While one is running, whoever asks hears about that one, however fresh the last answer is.
+            var idle = measuring is not { IsCompleted: false };
+            if (!force && idle)
+            {
+                if (failed is { } bad && time.GetUtcNow() - bad.At < DiskRetry)
+                    return WithLast(bad.Report);
+                if (LastDisk() is { } last)
+                    return last;
+            }
+
             if (measuring is null or { IsCompleted: true })
             {
                 var generation = diskGeneration;
@@ -56,7 +62,11 @@ internal sealed partial class AgentOperations
 
         try
         {
-            return await task.WaitAsync(DiskWait, time, ct);
+            var report = await task.WaitAsync(DiskWait, time, ct);
+            lock (diskLock)
+            {
+                return WithLast(report);
+            }
         }
         catch (TimeoutException)
         {
@@ -100,6 +110,10 @@ internal sealed partial class AgentOperations
         {
         }
     }
+
+    // A failure keeps the figures from before on the page. The caller holds diskLock.
+    private DiskUsageReport WithLast(DiskUsageReport report) =>
+        report.Problem is { } problem && measured is { } old ? old with { Problem = problem } : report;
 
     // The last good measurement, while it's still fresh.
     private DiskUsageReport? LastDisk()
