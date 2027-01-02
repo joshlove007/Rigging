@@ -320,7 +320,8 @@ the setting:
   you signed in from. If your provider proved the second factor when you signed in, you can sign in there again instead,
   and without an authenticator in Rigging that's the only way. It opens in a small window (`prompt=login`, `max_age=0`);
   if the browser blocks it, the box has a button that opens it. A provider that doesn't send a newer `auth_time` is
-  refused, except for an account with no password or authenticator in Rigging that signed in within the last 10 minutes.
+  refused. With a provider other than SHIP there's one exception: an account with no password or authenticator in Rigging
+  that signed in within the last 10 minutes.
 - **Separate confirms that aren't part of this setting:** **Link my account** on your account page (it proves you own the
   other account), your current password when you change your password, email or recovery codes, the code from a test
   alert that activates a host's alert target, and approving a change on the host's command line.
