@@ -83,10 +83,32 @@ public sealed class ConfirmPolicy : IEquatable<ConfirmPolicy>
     public ConfirmPolicy WithSetting(bool on, int hours) => new(on, hours, _choices);
 
     /// <summary>Whether <paramref name="next"/> asks less than this in any way: the setting, or any group.</summary>
-    public bool IsWeakenedBy(ConfirmPolicy next)
+    public bool IsWeakenedBy(ConfirmPolicy next) => Weakenings(next).Any();
+
+    /// <summary>
+    /// What <paramref name="next"/> asks less of: each setting under its fixed name, with the words for before and after
+    /// (docs/design-events.md §4, <c>io.logbook.security.weakened.v1</c>).
+    /// </summary>
+    public IEnumerable<(string Setting, string Before, string After)> Weakenings(ConfirmPolicy next)
     {
         ArgumentNullException.ThrowIfNull(next);
-        return (On && (!next.On || next.Hours > Hours)) || Groups.Any(g => next.ChoiceFor(g.Group) < ChoiceFor(g.Group));
+        // A longer time between asks is weaker too, though it's "on" before and after.
+        if (On && (!next.On || next.Hours > Hours))
+        {
+            yield return ("confirm-its-you", "on", next.On ? "on" : "off");
+        }
+
+        foreach (var group in Groups.Where(g => next.ChoiceFor(g.Group) < ChoiceFor(g.Group)))
+        {
+            yield return ($"confirm-{group.Key}", Word(ChoiceFor(group.Group)), Word(next.ChoiceFor(group.Group)));
+        }
+
+        static string Word(ConfirmChoice choice) => choice switch
+        {
+            ConfirmChoice.EveryTime => "every-time",
+            ConfirmChoice.DontAsk => "dont-ask",
+            _ => "follow-setting",
+        };
     }
 
     /// <summary>The stronger of two, for the setting and for each group: what a restore keeps.</summary>

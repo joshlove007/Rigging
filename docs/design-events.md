@@ -1,9 +1,9 @@
 # Rigging as a Logbook source
 
 Status: Proposed. HomePort's Logbook takes signed events from every docked app (Rigging first, SHIP and others later).
-HomePort owns that contract, C5 1.0:
+HomePort owns that contract, C5 1.1:
 [`docs/logbook-events.md`](https://github.com/joshlove007/HomePort/blob/main/docs/logbook-events.md) in the HomePort
-repo (merged in HomePort #184 as 850ead7), with the pairing word list at HomePort's `docs/vectors/pairing-words.txt` and
+repo (merged in HomePort #184 as 850ead7; 1.1 in #399 as ecebd39a), with the pairing word list at HomePort's `docs/vectors/pairing-words.txt` and
 the test vectors at `docs/vectors/events-v1.json` (added with intake). HomePort also owns monitoring, alerts and
 delivery (email); what it stores, shows or sends is its call.
 
@@ -212,11 +212,12 @@ machine). The page shows:
   that it's under way together with the built `io.rigging.logbook.changed.v1` (`change: "disconnected"`, exception A),
   sends those bytes directly (never through the outbox) with backoff for about a minute, and finishes whatever happens,
   after a restart too. So HomePort never hears of a disconnect that doesn't happen.
-  **One departure from C5 §6.3 and §7.3:** if HomePort doesn't take that last event within that minute (it went away
-  just after answering the heartbeat, or the disconnect was already confirmed), Rigging counts and audits it as lost and
-  still disconnects, without asking again. HomePort raises no alert of its own for a token revoking itself, so its admins
-  then don't hear of that disconnect from HomePort. Rigging deletes once HomePort has accepted or refused each queued
-  event for good. If HomePort doesn't take them within about a minute (no answer, or a pause), Rigging tells the admin how many critical events would never reach HomePort and disconnects only
+  This is C5 1.1's final event (§6.3): if HomePort doesn't take it within that minute (it went away just after answering
+  the heartbeat, or the disconnect was already confirmed), Rigging counts and audits it as lost and still disconnects,
+  without asking again. HomePort raises no alert of its own for a token revoking itself, so its admins then don't hear
+  of that disconnect from HomePort. One difference from §6.3 is left: inside a `Retry-After` longer than a minute,
+  Rigging doesn't wait the minute out before giving the event up, as it couldn't send it anyway.
+  Rigging deletes once HomePort has accepted or refused each queued event for good. If HomePort doesn't take them within about a minute (no answer, or a pause), Rigging tells the admin how many critical events would never reach HomePort and disconnects only
   after the admin confirms; those count as losses and the confirmation is audited. This is the only way Rigging gives up
   a `critical` event other than a refusal for good. Last, before deleting its token, Rigging revokes it with
   `DELETE /api/admin/v1/logbook/sources/me` (C5 §5.8), which ends the registration and frees the `source` for a new
@@ -317,10 +318,11 @@ no events, heartbeats or rotations, keeps everything queued, and shows the probl
   be lost by a refusal for good or a confirmed Disconnect. When the outbox has room and no loss report is queued,
   Rigging queues one `io.logbook.events.dropped.v1` with the counts so far and resets them in the same transaction; if
   that report is itself lost, its counts go back into the counters, whose start time becomes the earlier of their own
-  and the lost report's `since`, so the next report covers both, and (Rigging's own addition, within C5 §7.5's
-  coalescing) the next report waits: at least 1 hour after a report is refused for good, doubling up to 24 hours, and
-  reset when any event gets a `202`. So a slow clock that makes every report `too-old` can't start a stream of reports.
-  Reports are coalesced, never one per loss.
+  and the lost report's `since`, so the next report covers both. After a report is refused for good the next one waits
+  (C5 1.1 §7.5): 1 hour, doubling up to 24. After `too-old` any `202` ends the wait, a heartbeat's included; after
+  `invalid-envelope` or a `413` only an accepted loss report or a Rigging update does (a restart alone doesn't). The
+  counters keep counting meanwhile. So a report HomePort can't take doesn't become a stream of them. Reports are
+  coalesced, never one per loss.
 - Delivery is **at least once, for retained events only**, with no ordering; HomePort sorts by `time`.
 
 | Answer | Rigging does |
@@ -448,13 +450,15 @@ doesn't have yet are proposals; each shape is settled when its feature lands, an
 | `io.rigging.expiry.warning.v1` (proposed) | `warning`; `alert` at 3 days and when expired | `rigging` | `kind` (`certificate`, `signin-secret`, `signin-certificate`, `api-token`, `connection-secret`, `store-secret`), `threshold` (30, 14, 3, or 0 for expired or overdue), `expires` (time), `rotateBy` (bool); one per threshold per item, as the audit log has it. Names stay out: they can come from certificates and containers |
 | `io.rigging.signin.failures.v1` | `warning`; `alert` from 20 | `rigging` | `kind` (`password`, `totp`, `token`), `count` (5-10000), `windowMinutes` (10), `client` (IPv4 or `x:x:x:x::/64`), `knownUser?` |
 | `io.rigging.plan.proposed.v1`, `io.rigging.plan.approved.v1`, `io.rigging.plan.applied.v1`, `io.rigging.plan.failed.v1` (Rigging v1) | `info`; `applied` `warning`; `failed` `alert` | plan | `planId`, `app: {id, name?: untrusted}` (`id` is Rigging's own wiring record id, 32 lowercase hex), `riskClass` (the plan's highest class from design.md §5.2: `read`, `wire`, `change` or `exception`), `by`, `steps` (1-100) |
+| `io.logbook.security.weakened.v1` (shared, C5 §8.3; routine, no `critical`) | `alert` | the `setting` | `setting`, `by?` (absent for a configuration change), `before`, `after`; no `link`. The names and words are below |
 | `io.logbook.events.dropped.v1` (shared, C5 §8.2) | `warning` | none | `dropped: {info, warning, alert}` (at least one above 0), `since` (time); no `link` |
 | `io.logbook.source.heartbeat.v1` (shared, C5 §8.1) | `info` | none | `queued` (outbox entries waiting); no `link` |
 
 **What raises each A and B event.** One audit entry, one event, with these exceptions:
 
-- Three things aren't audited where they change, so the sender compares them with what it saw last: the alert channels
-  (by a hash of each, kept protected), and `Rigging:FrameAncestors` and `Rigging:SignIn:LocalNetworks` from Compose.
+- Some things aren't audited where they change, so the sender compares them with what it saw last: the alert channels
+  (by a hash of each, kept protected), and `Rigging:FrameAncestors`, `Rigging:SignIn:LocalNetworks` and
+  `Rigging:TrustedProxies` from Compose.
   The first look only notes how they are, and so does the first after connecting again following a Disconnect, so a
   change made while disconnected isn't sent. Replacing the events token keeps what was seen. A channel change names an admin
   only when every save since the last look was theirs; otherwise it says `system`. A network change is a widening
@@ -465,8 +469,18 @@ doesn't have yet are proposals; each shape is settled when its feature lands, an
   folders is `docker.changed`, editing the protected images is `policy.changed`. A change that waits 15 minutes counts
   when it's asked for; a cancelled or refused one raises nothing.
 - `logbook.changed` (`disconnected`) is sent by Disconnect itself.
-- Not raised yet: changes to trusted proxies and to "Confirm it's you" rules have no type here, and changes to a host's
-  own alert targets (`alerts.save`, `alerts.remove`) raise nothing.
+- Not raised yet: changes to a host's own alert targets (`alerts.save`, `alerts.remove`).
+
+**Weakened settings** (`io.logbook.security.weakened.v1`, C5 §8.3). One event per setting that now protects less;
+making a setting stricter sends nothing. These are routine alerts, so they can be lost like any other ordinary event.
+Rigging also still delivers its own alert for each change made in Settings, and doesn't mark these `delivered` yet, so
+an admin may hear of one twice.
+
+| `setting` | Sent when | `before` and `after` |
+| --- | --- | --- |
+| `confirm-its-you` | "Confirm it's you" is turned off, or asks less often | `on` to `off`, or `on` to `on` (more hours) |
+| `confirm-recovery`, `confirm-host-control`, `confirm-adopt`, `confirm-installs`, `confirm-host-alerts`, `confirm-address`, `confirm-dynamic-dns` | that group's own choice asks less | `every-time`, `follow-setting`, `dont-ask` |
+| `trusted-proxies` | an address is trusted that wasn't: added in Settings, or found in `Rigging:TrustedProxies` at startup (then no `by`) | `none` or `listed` to `listed` |
 
 Exposure `kind`s and their `detail`:
 
@@ -541,8 +555,9 @@ own character or credential check. Its notifications, email included, carry noth
     restart; one coalesced loss report; the age limit and the 10-minute fallback use `enqueuedAt` on the outbox clock,
     so a wall-clock jump of 30 days forward or back moves neither, and across a restart an entry ages out at most 1 hour
     early and a fallback is at most 10 minutes late; at 1,000 waiting critical events no new state-driven A/B event is
-    raised (the change is still alerted directly), while an admin-made one is; a loss report refused as `too-old` isn't
-    followed by another for at least an hour, doubling to 24 hours, and a `202` resets that; a lost report's `since` is
+    raised (the change is still alerted directly), while an admin-made one is; a refused loss report isn't
+    followed by another for at least an hour, doubling to 24 hours; after `too-old` any `202` resets that, after
+    `invalid-envelope` or `413` only an accepted loss report or another build does; a lost report's `since` is
     kept when its counts merge back;
   - retries send byte-identical bodies with the same `id`; a rotation changes only the header of queued events; a crash
     mid-rotation keeps the new key; a lost `200` retried after the 15-minute drain gets the stored `200`; a refusal is

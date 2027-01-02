@@ -50,6 +50,10 @@ internal static partial class LogbookCatalogue
     {
         LogbookEnvelope.HeartbeatType => e is { Severity: "info", Subject: null, Critical: null } && Heartbeat(data),
         LogbookEnvelope.DroppedType => e is { Severity: "warning", Subject: null, Critical: null } && Dropped(data),
+        // The one shared type with a subject: exactly the setting's name (C5 §8.3).
+        LogbookEnvelope.WeakenedType => e is { Severity: "alert", Critical: null }
+            && Members(data, ["setting", "before", "after"], "by") is { } m && Word(m["setting"]) && Word(m["before"])
+            && Word(m["after"]) && Optional(m, "by") && e.Subject == m["setting"].GetString(),
         HostPaired => OfHost(e, data, Members(data, ["hostId", "hostName", "rePaired", "fingerprint", "link"])) is { } m
             && m["rePaired"].ValueKind is JsonValueKind.True or JsonValueKind.False && Is(m["fingerprint"], SixWords()),
         HostRemoved => OfHost(e, data, Members(data, ["hostId", "hostName", "by", "link"])) is { } m && Name(m["by"]),
@@ -102,6 +106,8 @@ internal static partial class LogbookCatalogue
 
     private static bool Change(JsonElement value) => One(value, "added", "changed", "removed");
 
+    private static bool Word(JsonElement value) => LogbookJson.Text(value) is { Length: <= 64 } text && Words().IsMatch(text);
+
     private static bool Name(JsonElement value) =>
         LogbookJson.Text(value) is { Length: > 0 } text && text.EnumerateRunes().Count() <= 64 && LogbookParser.IsPlain(text);
 
@@ -124,6 +130,9 @@ internal static partial class LogbookCatalogue
         counts.Values.All(count => count.ValueKind == JsonValueKind.Number) &&
         counts.Values.Any(count => count.GetInt32() != 0) &&
         LogbookParser.TryTime(LogbookJson.Text(members["since"]), out _);
+
+    [GeneratedRegex("^[a-z]+(-[a-z]+)*\\z", RegexOptions.CultureInvariant)]
+    private static partial Regex Words();
 
     [GeneratedRegex("^[0-9a-f]{20}\\z", RegexOptions.CultureInvariant)]
     private static partial Regex HostId();

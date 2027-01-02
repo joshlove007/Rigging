@@ -27,6 +27,9 @@ internal sealed partial class LogbookAuditEvents(
     public const string ChannelsKey = "logbook.channels";
     public const string FramingKey = "logbook.framing";
     public const string NetworksKey = "logbook.networks";
+    public const string ProxiesKey = "logbook.proxies";
+    // Settings of Rigging's that "security.weakened" names; the Confirm it's you ones are in ConfirmPolicy.Weakenings.
+    private const string TrustedProxiesSetting = "trusted-proxies";
     private const string Purpose = "Rigging.Logbook.Channels";
     // The service reads inside a write transaction, so a batch stays small: the rest follow on the next rounds.
     public const int Batch = 100;
@@ -53,6 +56,7 @@ internal sealed partial class LogbookAuditEvents(
         events.AddRange((await ChannelChangesAsync(db, entries, ct)).Select(d => (d, time.GetUtcNow())));
         events.AddRange((await FramingChangesAsync(db, ct)).Select(d => (d, time.GetUtcNow())));
         events.AddRange((await NetworksWidenedAsync(db, ct)).Select(d => (d, time.GetUtcNow())));
+        events.AddRange((await ProxiesWidenedAsync(db, ct)).Select(d => (d, time.GetUtcNow())));
         return new LogbookBatch(events, entries.Count > 0 ? entries[^1].Id : after);
     }
 
@@ -232,6 +236,21 @@ internal sealed partial class LogbookAuditEvents(
             case "settings.hosting.full-app.on":
             case "settings.hosting.full-app.off":
                 return [Framing("changed", by)];
+            // Removing a trusted proxy only makes things stricter, and adding what was already covered changes nothing.
+            case "settings.hosting.trusted-proxy.added" when !details.EndsWith(HostingSettings.ProxyAlreadyTrusted, StringComparison.Ordinal):
+                return [Weakened(TrustedProxiesSetting,
+                    details.EndsWith(HostingSettings.NoProxiesBefore, StringComparison.Ordinal) ? "none" : "listed", "listed", by)];
+            // The list after the mark is Rigging's own words: "<name> <before> to <after>, ...".
+            case StepUp.WeakenedAction:
+            {
+                var mark = details.LastIndexOf(StepUp.WeakerMark, StringComparison.Ordinal);
+                return mark < 0 ? [] :
+                [
+                    .. details[(mark + StepUp.WeakerMark.Length)..].Split(", ").Select(w => w.Split(' '))
+                        .Where(w => w.Length == 4).Select(w => Weakened(w[0], w[1], w[3], by)),
+                ];
+            }
+
             case "dock.paired":
                 return [Of(LogbookCatalogue.DockChanged, "rigging", ("change", "paired"), ("by", by), ("link", Address))];
             case "dock.unpaired":
@@ -377,6 +396,38 @@ internal sealed partial class LogbookAuditEvents(
         ];
     }
 
+    // Rigging:TrustedProxies is read at startup and audited nowhere. One that wasn't trusted at the last look, from
+    // Compose or from Settings, is a weakening; one added in Settings has its own audit entry.
+    private async Task<IReadOnlyList<LogbookDraft>> ProxiesWidenedAsync(RiggingDb db, CancellationToken ct)
+    {
+        var entries = hosting.TrustedProxyEntries;
+        string[] now = [.. entries.Select(e => e.Value).Order(StringComparer.Ordinal)];
+        var row = await db.Settings.AsTracking().FirstOrDefaultAsync(s => s.Key == ProxiesKey, ct);
+        var before = row?.Value is { } json ? JsonSerializer.Deserialize<string[]>(json) : null;
+        if (before is not null && before.SequenceEqual(now))
+        {
+            return [];
+        }
+
+        if (row is null)
+        {
+            row = new Setting { Key = ProxiesKey };
+            db.Settings.Add(row);
+        }
+
+        row.Value = JsonSerializer.Serialize(now);
+        row.UpdatedAt = time.GetUtcNow();
+        if (before is null)
+        {
+            return [];
+        }
+
+        var trusted = before.Select(n => IPNetwork.Parse(n)).ToArray();
+        return entries.Any(e => e.FromCompose && !Covered(IPNetwork.Parse(e.Value), trusted))
+            ? [Weakened(TrustedProxiesSetting, trusted.Length == 0 ? "none" : "listed", "listed", null)]
+            : [];
+    }
+
     // Whether every address of the network is in one of the allowed ranges, or in several of them together.
     internal static bool Covered(IPNetwork network, IReadOnlyList<IPNetwork> allowed)
     {
@@ -422,6 +473,10 @@ internal sealed partial class LogbookAuditEvents(
         LogbookDraft.Important(type, subject, data);
 
     private static string Who(string actor) => LogbookBuilder.Name(LogbookService.ByName(actor));
+
+    // A routine alert, not an A or B event (C5 §8.3). "by" is left out only for what was read from configuration.
+    private static LogbookDraft Weakened(string setting, string before, string after, string? by) =>
+        new(LogbookEnvelope.WeakenedType, "alert", setting, [("setting", setting), ("by", by), ("before", before), ("after", after)]);
 
     private static LogbookDraft HomePort(string what, string change, string by) =>
         Of(LogbookCatalogue.HomePortChanged, "rigging", ("what", what), ("change", change), ("by", by), ("link", Portals));

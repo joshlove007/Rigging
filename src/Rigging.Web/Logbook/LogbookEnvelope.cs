@@ -11,6 +11,7 @@ internal sealed record LogbookEnvelope(
 {
     public const string HeartbeatType = "io.logbook.source.heartbeat.v1";
     public const string DroppedType = "io.logbook.events.dropped.v1";
+    public const string WeakenedType = "io.logbook.security.weakened.v1";
 }
 
 /// <summary>
