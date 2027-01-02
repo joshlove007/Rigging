@@ -276,4 +276,12 @@ public sealed class ComposeRedactorTests
         Assert.Contains("CanaryPassword1", secrets);
         Assert.Contains("CanaryToken22", secrets);
     }
+
+    [Fact]
+    public void A_byte_order_mark_inside_a_quoted_value_stays_in_it()
+    {
+        var (_, secrets) = ComposeRedactor.Env("DB_PASSWORD='CanaryFirst1\n\uFEFFCanarySecond2'\n");
+
+        Assert.Contains("CanaryFirst1\n\uFEFFCanarySecond2", secrets);
+    }
 }
