@@ -282,12 +282,7 @@ internal sealed class FakeHomePort : HttpMessageHandler
         {
             if (int.TryParse(path.Split('/')[^1], out var id))
             {
-                if (!items.TryGetValue(id, out var item))
-                {
-                    return Json(HttpStatusCode.NotFound, "");
-                }
-
-                var found = Json(HttpStatusCode.OK, item.ToJsonString());
+                var found = Json(HttpStatusCode.OK, items[id].ToJsonString());
                 found.Headers.ETag = new($"\"{id}\"");
                 return found;
             }
@@ -310,15 +305,9 @@ internal sealed class FakeHomePort : HttpMessageHandler
         if (request.Method == HttpMethod.Delete)
         {
             Assert.True(request.Headers.Contains("If-Match"));
-            var deleted = int.Parse(path.Split('/')[^1], System.Globalization.CultureInfo.InvariantCulture);
-            if (!items.ContainsKey(deleted))
-            {
-                return Json(HttpStatusCode.NotFound, "");
-            }
-
             if (!KeepDeleted)
             {
-                items.Remove(deleted);
+                items.Remove(int.Parse(path.Split('/')[^1], System.Globalization.CultureInfo.InvariantCulture));
             }
 
             return new HttpResponseMessage(HttpStatusCode.NoContent);

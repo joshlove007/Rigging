@@ -296,18 +296,12 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
     /// <summary>
     /// Applies a draft with HomePort's direct writes, as far as HomePort lets the token: with <c>config:apply</c> and
     /// <c>admin:high</c>, or with "Apply without approval" turned on for it. At the first step refused for scope or risk,
-    /// or that HomePort has no route for, the steps left go back as a draft for a plan a person approves. An unrig whose
-    /// tab delete would be refused goes back whole, so its gate app isn't deleted ahead of the approval.
+    /// or that HomePort has no route for, the steps left go back as a draft for a plan a person approves.
     /// </summary>
     public async Task<Applied> ApplyAsync(Uri url, string token, PlanDraft draft, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(draft);
         var steps = (draft.Body["steps"] as JsonArray ?? []).Select(s => s!.AsObject()).ToList();
-        if (await HeldForApprovalAsync(url, token, draft, steps, ct) is { } held)
-        {
-            return held;
-        }
-
         for (var i = 0; i < steps.Count; i++)
         {
             var answer = await ApplyStepAsync(url, token, steps[i], $"{draft.ClientRef}-{i + 1}", ct);
@@ -317,7 +311,8 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
                 continue;
             }
 
-            if (NeedsApproval(answer) || answer.Status is HttpStatusCode.NotFound)
+            if (answer.Status is HttpStatusCode.Forbidden && answer.Code is "auth.scope" or "auth.high-risk" or "owner.not-yours"
+                || answer.Status is HttpStatusCode.NotFound)
             {
                 var body = draft.Body.DeepClone().AsObject();
                 body["steps"] = new JsonArray([.. steps.Skip(i).Select(s => s.DeepClone())]);
@@ -330,54 +325,6 @@ public sealed partial class WiringService(HttpClient http, HomePortClient homePo
         }
 
         return new(steps.Count, null);
-    }
-
-    private static bool NeedsApproval(Answer answer) =>
-        answer.Status is HttpStatusCode.Forbidden && answer.Code is "auth.scope" or "auth.high-risk" or "owner.not-yours";
-
-    /// <summary>
-    /// Asked before an unrig writes anything, as the gate app's delete goes first: would HomePort then refuse a tab's?
-    /// Null to go on, which a draft that doesn't delete both always does.
-    /// </summary>
-    private async Task<Applied?> HeldForApprovalAsync(
-        Uri url, string token, PlanDraft draft, List<JsonObject> steps, CancellationToken ct)
-    {
-        var tabs = steps.Where(s => (string?)s["op"] == "tab.delete").ToList();
-        if (tabs.Count == 0 || !steps.Any(s => (string?)s["op"] == "gate.app.delete"))
-        {
-            return null;
-        }
-
-        // Whether this token may delete tabs at all: HomePort checks that before it looks for the tab. None has id 0, and
-        // the ETag matches none either, so nothing can be deleted.
-        var may = await SendAsync(HttpMethod.Delete, url, token, $"{HomePortClient.TabsPath}/0", null, ct, "\"0\"");
-        if (NeedsApproval(may))
-        {
-            return new(0, draft);
-        }
-
-        if (may.Status is not HttpStatusCode.NotFound)
-        {
-            return new(0, null, Refusal(may));
-        }
-
-        foreach (var tab in tabs)
-        {
-            var current = await SendAsync(HttpMethod.Get, url, token, $"{HomePortClient.TabsPath}/{(int?)tab["id"]}", null, ct);
-            // HomePort may want a docked tab's delete approved, whatever the token's scopes.
-            if (current.Json is { ValueKind: JsonValueKind.Object } found && found.TryGetProperty("docked", out var docked)
-                && docked.ValueKind == JsonValueKind.True)
-            {
-                return new(0, draft);
-            }
-
-            if (current.Json is null && current.Status != HttpStatusCode.NotFound)
-            {
-                return new(0, null, Refusal(current));
-            }
-        }
-
-        return null;
     }
 
     /// <summary>Withdraws a pending plan of Rigging's.</summary>

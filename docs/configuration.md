@@ -373,8 +373,9 @@ address and who gets in, then press **Rig** with the app's name. It runs four st
 4. **Check the address**: the name resolves and `https://<name>/` answers.
 
 **Unpublish** reverses what was made: the gate app and tab (a category stays), then the DNS record if Rigging created
-it. If HomePort wants either the gate app or the tab approved, both wait in one plan and neither is removed before
-that. The app's own port stays open, so anyone who can reach it directly skips the gate.
+it. If rigging it needed your approval, removing the gate app and tab waits in one plan. Otherwise Rigging removes the
+gate app first, and if HomePort then wants the tab approved, the step says what's still there. The app's own port stays
+open, so anyone who can reach it directly skips the gate.
 
 Wiring needs a service token owned by `rigging` with `read,gate:read,config:plan,gate:write`, entered in the same
 **HomePort service token** field. On its own, that token only proposes: every wiring waits for your approval.

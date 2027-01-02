@@ -59,6 +59,8 @@ public sealed class WirePipelineTests
 
         Assert.True(unwired.Succeeded, string.Join("; ", unwired.Steps));
         Assert.Equal(2, homePort.Writes.Count(w => w == "POST plans"));
+        // Rigging needed approval to add them, so it deletes neither ahead of the plan that removes both.
+        Assert.DoesNotContain(homePort.Writes, w => w.StartsWith("DELETE", StringComparison.Ordinal));
         Assert.Empty(homePort.GateApps);
         Assert.Empty(homePort.Tabs);
         Assert.Empty(h.Azure.Records);
@@ -93,6 +95,56 @@ public sealed class WirePipelineTests
         Assert.Empty(homePort.GateApps);
         Assert.Empty(homePort.Tabs);
         Assert.DoesNotContain("POST plans", homePort.Writes);
+    }
+
+    [Fact]
+    public async Task Only_the_gate_apps_delete_being_refused_sends_both_into_one_plan()
+    {
+        var homePort = new FakeHomePort { DirectAllowed = true };
+        await using var h = await StartAsync(homePort);
+        var pipeline = h.Get<WirePipeline>();
+        pipeline.Start(new WireRequest(h.HostId, "compose:who", "who.lab.example.com", "Who"), EngineHarness.Admin);
+        Assert.True((await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!.Succeeded);
+
+        homePort.RefuseWrite = write => write.StartsWith("DELETE gate/apps/", StringComparison.Ordinal)
+            ? (HttpStatusCode.Forbidden, "auth.high-risk")
+            : null;
+        homePort.PlanStatus = "rejected";
+        homePort.Writes.Clear();
+        pipeline.Unwire(h.HostId, "compose:who", EngineHarness.Admin);
+        var unwired = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+
+        Assert.Equal("The plan to unrig it is rejected. Still in HomePort: gate app who.lab.example.com, tab Who.",
+            unwired.Step(WireSteps.HomePort).Message);
+        Assert.Equal(2, homePort.Writes.Count);
+        Assert.StartsWith("DELETE gate/apps/", homePort.Writes[0], StringComparison.Ordinal);
+        Assert.Equal("POST plans", homePort.Writes[1]);
+        Assert.Single(homePort.GateApps);
+        Assert.Single(homePort.Tabs);
+    }
+
+    [Theory]
+    [InlineData("rejected", "The plan to unrig it is rejected.")]
+    [InlineData("expired", "The plan to unrig it is expired.")]
+    public async Task A_tab_delete_that_doesnt_get_approved_says_the_tab_is_whats_left(string status, string said)
+    {
+        var homePort = new FakeHomePort { DirectAllowed = true };
+        await using var h = await StartAsync(homePort);
+        var pipeline = h.Get<WirePipeline>();
+        pipeline.Start(new WireRequest(h.HostId, "compose:who", "who.lab.example.com", "Who"), EngineHarness.Admin);
+        Assert.True((await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!.Succeeded);
+
+        homePort.RefuseWrite = write => write.StartsWith("DELETE tabs/", StringComparison.Ordinal)
+            ? (HttpStatusCode.Forbidden, "owner.not-yours")
+            : null;
+        homePort.PlanStatus = status;
+        pipeline.Unwire(h.HostId, "compose:who", EngineHarness.Admin);
+        var unwired = (await pipeline.WaitAsync(h.HostId, "compose:who", h.Ct))!;
+
+        Assert.False(unwired.Succeeded);
+        Assert.Equal($"{said} Still in HomePort: tab Who.", unwired.Step(WireSteps.HomePort).Message);
+        Assert.Empty(homePort.GateApps);
+        Assert.Single(homePort.Tabs);
     }
 
     [Theory]
