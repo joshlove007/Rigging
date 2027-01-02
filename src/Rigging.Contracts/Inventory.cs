@@ -28,7 +28,8 @@ public sealed record HostHealth(
     long? MemoryTotalBytes,
     long? MemoryAvailableBytes,
     string? DockerRootDir,
-    DateTimeOffset? DockerTime);
+    DateTimeOffset? DockerTime,
+    long? UnusedImageBytes = null);
 
 /// <summary>A filesystem the agent can see.</summary>
 /// <param name="Path">Where it's mounted in the agent's container.</param>

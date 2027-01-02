@@ -467,6 +467,11 @@ other's keys.
 - `stats.app` reads CPU and memory of one app's running containers from Docker's stats, which hold numbers only: no
   environment variables, commands or output. The socket proxy lets it through by a container's full id only. The proxy
   ignores query strings, so the rule also allows a stream of the same numbers; the agent never asks for one.
+- `disk.usage` reads Docker's `/system/df` for images, volumes and build cache. That answer also holds volume paths,
+  options and labels and the build cache's Dockerfile commands, which can have secrets in them; the agent sends none of
+  those, only names, sizes, counts and a volume's compose project. `disk.cleanup` removes nothing itself: it asks Arcane
+  to prune images or build cache, never volumes, containers or networks. The Arcane key itself can do more: the optional
+  `system:prune` (only for clearing the build cache) also lets its holder remove volumes in Arcane.
 - The agent's `cert.status` can probe any address it can reach. That's how it checks certificates, and it only reports
   what the TLS handshake shows. The expiry list (**Settings > Expiring**) asks a connected agent for each app's web
   address and Rigging's own every hour, also while nobody is looking, and reads only the end date of the sign-in

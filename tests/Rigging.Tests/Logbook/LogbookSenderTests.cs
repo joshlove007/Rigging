@@ -415,8 +415,43 @@ public sealed class LogbookSenderTests
         Assert.Single(h.HomePort.AcceptedEvents(), r => r.Type == LogbookCatalogue.AdminChanged);
     }
 
+    // C5 §7.5: what ends the wait depends on why the report was refused.
+    [Theory]
+    [InlineData(400, "too-old", true)]
+    [InlineData(400, "invalid-envelope", false)]
+    [InlineData(413, "too-large", false)]
+    [InlineData(413, null, false)]
+    public async Task Only_after_too_old_does_another_accepted_event_end_the_wait_for_a_loss_report(int status, string? code, bool ends)
+    {
+        await using var h = await CreateAsync();
+        await h.ApproveAsync();
+        var refusing = true;
+        h.HomePort.Answer = r => refusing && r.Path.EndsWith("/events", StringComparison.Ordinal)
+            && r.Type != LogbookEnvelope.HeartbeatType ? (status, code, null) : null;
+        h.Queue(Ordinary());
+        await h.TickAsync();
+        await h.TickAsync(TimeSpan.FromMinutes(1));
+        Assert.Equal(1, (await h.StateAsync()).Losses.BackoffHours);
+        refusing = false;
+        int Reported() => h.HomePort.AcceptedEvents().Count(r => r.Type == LogbookEnvelope.DroppedType);
+
+        // Another event and a heartbeat are accepted.
+        h.Queue(Admin());
+        await h.TickAsync(TimeSpan.FromMinutes(15));
+        await h.TickAsync();
+
+        Assert.Equal(ends ? 1 : 0, Reported());
+        Assert.Equal(ends ? 0 : 1, (await h.StateAsync()).Losses.BackoffHours);
+        await h.TickAsync(TimeSpan.FromHours(1));
+        await h.TickAsync();
+        Assert.Equal(1, Reported());
+        // The report itself was accepted, which ends it whatever it was.
+        var losses = (await h.StateAsync()).Losses;
+        Assert.Equal((0, null), (losses.BackoffHours, losses.WaitBuild));
+    }
+
     [Fact]
-    public async Task An_accepted_heartbeat_ends_the_wait_before_the_next_loss_report()
+    public async Task An_update_of_Rigging_ends_the_wait_for_a_loss_report_and_a_restart_does_not()
     {
         await using var h = await CreateAsync();
         await h.ApproveAsync();
@@ -426,10 +461,21 @@ public sealed class LogbookSenderTests
         h.Queue(Ordinary());
         await h.TickAsync();
         await h.TickAsync(TimeSpan.FromMinutes(1));
-        Assert.Equal(1, (await h.StateAsync()).Losses.BackoffHours);
         refusing = false;
 
-        await h.TickAsync(TimeSpan.FromMinutes(15));
+        h.Restart();
+        await h.TickAsync(TimeSpan.FromMinutes(1));
+        await h.TickAsync();
+        Assert.DoesNotContain(h.HomePort.AcceptedEvents(), r => r.Type == LogbookEnvelope.DroppedType);
+
+        // As if the refused report had been sent by an earlier build.
+        await h.QueryAsync(async db =>
+        {
+            var row = await db.Settings.AsTracking().SingleAsync(s => s.Value!.Contains(LogbookQueue.Build), Ct);
+            row.Value = row.Value!.Replace(LogbookQueue.Build, "an-earlier-build", StringComparison.Ordinal);
+            return await db.SaveChangesAsync(Ct);
+        });
+        await h.TickAsync(TimeSpan.FromMinutes(1));
         await h.TickAsync();
 
         Assert.Single(h.HomePort.AcceptedEvents(), r => r.Type == LogbookEnvelope.DroppedType);

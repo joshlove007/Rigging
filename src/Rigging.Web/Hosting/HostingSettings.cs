@@ -58,6 +58,10 @@ public sealed partial class HostingSettings : IDisposable
 {
     internal const string FrameAncestorsKey = "hosting.frame-ancestors";
     internal const string TrustedProxiesKey = "hosting.trusted-proxies";
+    // Ends the audit detail of the first trusted proxy added, when no proxy was trusted before.
+    internal const string NoProxiesBefore = "; none were before";
+    // Ends it when every address of the one added was trusted already.
+    internal const string ProxyAlreadyTrusted = "; already trusted";
     internal const string PublicUrlKey = "hosting.public-url";
     internal const string PreviousPublicUrlKey = "hosting.public-url.previous";
     internal const string AgentUrlKey = "hosting.agent-url";
@@ -754,6 +758,14 @@ public sealed partial class HostingSettings : IDisposable
             if (!confirmed)
             {
                 return new(HostingOutcome.NeedsStepUp);
+            }
+
+            // Whether this trusts anything new is noted now: the list may differ by the time the entry is read.
+            if (add && key == TrustedProxiesKey)
+            {
+                details += entries.Count == 0 ? NoProxiesBefore
+                    : Logbook.LogbookAuditEvents.Covered(IPNetwork.Parse(value), [.. entries.Select(e => IPNetwork.Parse(e.Value))])
+                        ? ProxyAlreadyTrusted : "";
             }
 
             // From here on nothing is cancelled: a closed tab mustn't stop a change half way, or the cache after it.

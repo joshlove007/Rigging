@@ -126,8 +126,9 @@ else
     </div>
 
     <HostHealthPanel HostId="@host.Id" Facts="_facts" Connected="host.Connected" />
+    <HostDiskPanel @key="host.Id" HostId="@host.Id" HostName="@host.Name" Connected="host.Connected" FiguresChanged="ReadFactsAsync" />
 
-    <HostFirewallPanel @key="host.Id" HostId="@host.Id" Connected="host.Connected" />
+    <HostFirewallPanel @key='$"firewall-{host.Id}"' HostId="@host.Id" Connected="host.Connected" />
 
     @if (_secrets is { } store)
     {
@@ -393,6 +394,24 @@ else
                 {
                     // A failed round leaves the page as it was; the next one tries again.
                 }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // The page closed.
+        }
+    }
+
+    // Health says something about disk use, from what the agent says about itself.
+    private async Task ReadFactsAsync()
+    {
+        var id = HostId;
+        try
+        {
+            var facts = (await Format.HostFactsAsync(Agents, [id], _cts.Token)).GetValueOrDefault(id);
+            if (id == HostId && facts is not null)
+            {
+                _facts = facts;
             }
         }
         catch (OperationCanceledException)

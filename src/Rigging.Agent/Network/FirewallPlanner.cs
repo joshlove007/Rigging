@@ -182,16 +182,22 @@ internal static partial class FirewallPlanner
           if ($1 == "default" || $1 == "nexthop" || $1 ~ /\/[01]$/) print "gateway", via, dev
           else { print "route", $1, dev; if (via != "-") print "route", via, dev } }')
 
-        # Docker's own bridges: the names Docker gives them and the ones its networks ask for.
+        # Docker's own bridges: the exact names Docker and Synology give them, and the ones its networks ask for.
+        H='[0-9a-f]'
+        H8="$H$H$H$H$H$H$H$H"
         is_docker() {
           case $1 in
-            docker*|br-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) return 0 ;;
+            docker0|docker_gwbridge|docker-$H8|br-$H8$H$H$H$H) return 0 ;;
           esac
           case " $NAMED " in *" $1 "*) return 0 ;; esac
           return 1
         }
-        # The rule lets in whatever arrives on br-... and docker..., so no other interface may be called that.
-        printf '%s\n' "$ADDRESSES" | while read -r name addr; do
+        # The rule lets in whatever arrives on br-... and docker..., so no other interface may be called that, with an
+        # address or without one.
+        DUMP=$(ip -o link show) || stop "it couldn't read this machine's interfaces."
+        LINKS=$(printf '%s\n' "$DUMP" | awk '{ sub(/:$/, "", $2); sub(/@.*/, "", $2); print $2 }')
+        [ -n "$LINKS" ] || stop "it couldn't read this machine's interfaces."
+        printf '%s\n' "$LINKS" | while read -r name; do
           case $name in
             br-*|docker*) is_docker "$name" || stop "$name looks like a Docker bridge and isn't one." ;;
           esac
@@ -259,16 +265,6 @@ internal static partial class FirewallPlanner
             .Append("done\n")
             .Append("echo \"Rigging firewall: in place.\"\n");
         return text.ToString().ReplaceLineEndings("\n");
-    }
-
-    // A network that's made again gets a new interface name. These keep its containers talking to each other until the
-    // script is made again: only traffic from the network's own range, arriving on a Docker bridge.
-    private static void AppendOwnTraffic(StringBuilder text, string subnet)
-    {
-        foreach (var bridges in (string[])["br-+", "docker+"])
-        {
-            text.Append(CultureInfo.InvariantCulture, $"run -A \"$NEW\" -s {subnet} -d {subnet} -i {bridges} -j RETURN\n");
-        }
     }
 
     internal static readonly string UndoScript = ("#!/bin/sh\n# Takes Rigging's firewall rule away again. Also remove the start-up task that puts it back.\n"

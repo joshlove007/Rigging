@@ -108,11 +108,20 @@ internal static class LogbookQueue
         }
     }
 
+    /// <summary>Changes when Rigging's code does, not when it restarts.</summary>
+    public static readonly string Build = typeof(LogbookQueue).Assembly.ManifestModule.ModuleVersionId.ToString("N");
+
     /// <summary>One <c>io.logbook.events.dropped.v1</c> for everything lost, when there's room and none is waiting.</summary>
     public static async Task ReportLossesAsync(
         RiggingDb db, LogbookState state, DateTimeOffset now, double clock, CancellationToken ct)
     {
         var losses = state.Losses;
+        // Rigging was updated since it sent the refused report: the next one may well be accepted. A restart isn't that.
+        if (losses.WaitBuild is { } build && build != Build)
+        {
+            losses.EndWait();
+        }
+
         if (!losses.Any || clock < losses.NotBefore || await db.LogbookOutbox.CountAsync(ct) >= Capacity
             || await db.LogbookOutbox.AnyAsync(e => e.Type == LogbookEnvelope.DroppedType, ct))
         {

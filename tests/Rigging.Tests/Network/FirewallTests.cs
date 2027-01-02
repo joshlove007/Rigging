@@ -20,6 +20,15 @@ public sealed class FirewallTests
         7: docker-1a2b3c4d    inet 172.26.0.1/16 scope global docker-1a2b3c4d
         """;
 
+    private const string Links = """
+        1: lo: <LOOPBACK,UP,LOWER_UP> mtu 65536 qdisc noqueue state UNKNOWN
+        4: ovs_eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UNKNOWN
+        5: docker0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP
+        7: docker-1a2b3c4d: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP
+        8: br-0123456789ab: <NO-CARRIER,BROADCAST,MULTICAST,UP> mtu 1500 qdisc noqueue state DOWN
+        12: veth1a2b3c@if11: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue master docker0 state UP
+        """;
+
     private const string Routes = """
         default via 192.168.1.1 dev ovs_eth0 src 192.168.1.10
         172.17.0.0/16 dev docker0 proto kernel scope link src 172.17.0.1
@@ -110,13 +119,36 @@ public sealed class FirewallTests
         Assert.DoesNotContain(run.Calls, c => !c.Contains(" -S", StringComparison.Ordinal));
     }
 
-    [Fact]
-    public async Task It_changes_nothing_when_another_interface_is_named_like_a_Docker_bridge()
+    [Theory]
+    // With no address of their own too, as a bridge or tunnel often has.
+    [InlineData("br-lan")]
+    [InlineData("docker-lan")]
+    public async Task It_changes_nothing_when_another_interface_is_named_like_a_Docker_bridge(string name)
     {
-        var run = await ShellAsync(Script(Nas()), addresses: $"{Addresses}\n9: br-lan    inet 192.168.9.1/24 scope global br-lan");
+        var run = await ShellAsync(Script(Nas()), links: $"{Links}\n9: {name}: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500");
 
         Assert.Equal(1, run.Exit);
-        Assert.Contains("br-lan", run.Error, StringComparison.Ordinal);
+        Assert.Contains(name, run.Error, StringComparison.Ordinal);
+        Assert.DoesNotContain(run.Calls, c => !c.Contains(" -S", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task An_interface_a_network_asked_for_may_be_named_like_a_Docker_bridge()
+    {
+        var run = await ShellAsync(
+            Script(Net("web", "172.29.0.0/16", options: Options(name: "br-web"))),
+            links: $"{Links}\n9: br-web: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500");
+
+        Assert.True(run.Exit == 0, run.Error);
+    }
+
+    [Fact]
+    public async Task It_changes_nothing_when_the_interfaces_cannot_be_read()
+    {
+        var run = await ShellAsync(Script(Nas()), links: "fail");
+
+        Assert.Equal(1, run.Exit);
+        Assert.Contains("couldn't read this machine's interfaces", run.Error, StringComparison.Ordinal);
         Assert.DoesNotContain(run.Calls, c => !c.Contains(" -S", StringComparison.Ordinal));
     }
 
@@ -313,7 +345,7 @@ public sealed class FirewallTests
     // Shell functions stand in for the commands, so nothing on the machine running the test is read or changed.
     private static async Task<Shell> ShellAsync(
         string script, string routes = Routes, string addresses = Addresses,
-        string listing = "drwxr-xr-x 2 0 0 4096 Jan 1 00:00 .")
+        string listing = "drwxr-xr-x 2 0 0 4096 Jan 1 00:00 .", string links = Links)
     {
         var folder = Directory.CreateTempSubdirectory("rigging-firewall-").FullName;
         try
@@ -322,6 +354,7 @@ public sealed class FirewallTests
             Put("rule.sh", script);
             Put("addresses", addresses);
             Put("routes", routes);
+            Put("links", links);
             Put("calls", "");
             Put("boot", "b1");
             Put("listing", listing);
@@ -331,7 +364,7 @@ public sealed class FirewallTests
                 insmod() { :; }
                 ls() { cat ../listing; }
                 date() { echo 1000; }
-                ip() { case "$*" in "-4 -o addr show") cat addresses ;; "-4 route show table all") [ "$(cat routes)" != fail ] && cat routes ;; *) return 1 ;; esac; }
+                ip() { case "$*" in "-4 -o addr show") cat addresses ;; "-4 route show table all") [ "$(cat routes)" != fail ] && cat routes ;; "-o link show") [ "$(cat links)" != fail ] && cat links ;; *) return 1 ;; esac; }
                 iptables() {
                   if [ "$1" = -w ]; then shift; fi
                   echo "$*" >> calls

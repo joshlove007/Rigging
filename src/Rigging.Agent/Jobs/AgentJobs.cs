@@ -5,6 +5,9 @@ using Rigging.Contracts;
 
 namespace Rigging.Agent.Jobs;
 
+/// <summary>A job's change that may or may not have happened: the job ends as unknown, not as failed.</summary>
+internal sealed class AgentUnconfirmed(string message, Exception inner) : Exception(message, inner);
+
 /// <summary>
 /// The changes that can take a while (installs, redeploys). They run on the agent's own lifetime, not the request's,
 /// so a dropped connection doesn't cut one off. Kept in memory: after a restart a job is unknown.
@@ -99,7 +102,7 @@ internal sealed class AgentJobs(TextWriter log, TimeProvider time) : IDisposable
         {
             var message = e switch
             {
-                AgentRefusal or ArcaneException => e.Message,
+                AgentRefusal or ArcaneException or AgentUnconfirmed => e.Message,
                 OperationCanceledException => stopping.IsCancellationRequested
                     ? "The agent stopped before it finished. Check the result."
                     : "It took too long. Check the result.",
@@ -111,6 +114,8 @@ internal sealed class AgentJobs(TextWriter log, TimeProvider time) : IDisposable
             var said = e switch
             {
                 ArcaneException arcane => arcane.Detail,
+                AgentUnconfirmed { InnerException: ArcaneException arcane } => arcane.Detail,
+                AgentUnconfirmed => e.InnerException?.Message,
                 ArcaneUnreachableException => e.InnerException?.Message,
                 _ => e.Message,
             };
@@ -119,7 +124,7 @@ internal sealed class AgentJobs(TextWriter log, TimeProvider time) : IDisposable
                 await LogAsync($"{what}: {ReadCommands.TerminalSafe(detail)}");
             }
 
-            result = new(job.Id, JobStates.Failed, message);
+            result = new(job.Id, e is AgentUnconfirmed ? JobStates.Unknown : JobStates.Failed, message);
         }
 
         lock (_lock)

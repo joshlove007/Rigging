@@ -463,6 +463,11 @@ internal sealed class FakeDocker : IAgentOperations
 
     public IReadOnlyList<NetworkInfo> Networks { get; set; } = [];
 
+    /// <summary>Each time the kept disk measurement was dropped, and whether the removal might go on.</summary>
+    public List<bool> DiskForgotten { get; } = [];
+
+    public void ForgetDiskUsage(bool stillClearing = false) => DiskForgotten.Add(stillClearing);
+
     public Task<InventorySnapshot> InventoryListAsync(CancellationToken ct) =>
         Task.FromResult(new InventorySnapshot(DateTimeOffset.UtcNow, Containers(), Networks));
 

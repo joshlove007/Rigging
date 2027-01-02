@@ -67,6 +67,7 @@ internal sealed class FakeDocker(string apiVersion) : HttpMessageHandler
         "/containers/json?all=1" => "containers.json",
         "/networks" => "networks.json",
         _ when path.EndsWith("/stats?stream=false", StringComparison.Ordinal) => "{}",
+        "/system/df?type=image&type=volume&type=build-cache" => "{}",
         $"/containers/{Samples.SonarrId}/json" or "/containers/sonarr/json" => "container-sonarr.json",
         $"/containers/{Samples.MonitorId}/json" or "/containers/monitor/json" => "container-risky.json",
         "/volumes/arr_media" => "volume-arr_media.json",

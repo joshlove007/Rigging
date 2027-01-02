@@ -542,7 +542,8 @@ apart**, and it doesn't cover IPv6 addresses.
 - **Start-up script**, run as root at every boot. It adds a chain to the `raw` table that lets through what is addressed
   to the host itself and what arrives from Docker's own bridges, and drops everything else addressed to a container. It
   changes nothing if a range it would block is also how the host reaches something (your LAN, a VPN, the gateway), or if
-  an interface that isn't Docker's is named like one of its bridges. Set `DRY_RUN=1` in it to see the commands first.
+  an interface that isn't Docker's is named like one of its bridges. It can only check what's there when it runs: an
+  interface that appears later isn't checked. Set `DRY_RUN=1` in it to see the commands first.
 - **Report script**, run as root every five minutes. It writes `iptables -t raw -S` to a folder the agent mounts
   read-only: `/path/to/docker/rigging/host-evidence:/host-evidence:ro`. Make the folder as root first (owner root, mode
   755). The panel says **In place** only when that report is root's own, from this boot, under ten minutes old and shows
@@ -948,6 +949,47 @@ has the socket proxy rule for it. A host added earlier doesn't, and the page say
 
 Then recreate the proxy (`docker compose up -d`). It needs an agent from this release too.
 
+## Disk use
+
+A host's page shows what Docker's images, volumes and build cache take, how much of each nothing uses, the biggest
+unused images and the biggest volumes. An image's unused size counts only what it shares with no other image, so it's
+the least that removing it frees.
+
+The agent gets it from Docker (`GET /system/df`). Docker reads through every volume to size it, which can take minutes on
+a big host, so the agent measures about once a day and keeps the answer; **Measure again** asks now. When unused images
+hold 10 GB or more, the host's **Health** and **Home > Attention** say so.
+
+**Cleaning up** goes through [Arcane](#arcane), never the agent's own Docker access:
+
+| Button | What Arcane removes |
+| --- | --- |
+| Remove leftover images | Images with no name that no container uses |
+| Remove unused images | Every image no container uses, also ones built on the host, which can't be pulled again |
+| Clear build cache | Build cache nothing uses |
+
+Nothing here removes a volume, a container or a network. Before it removes anything, the agent checks that Arcane's
+environment has one of this host's containers, so a wrong environment doesn't get another host cleaned.
+
+The image buttons need the `images:prune` and `containers:read` permissions. **Clear build cache** also needs
+`system:prune`, which is optional: Arcane 3 has no permission for the build cache alone, and this one also lets whoever
+holds the key remove volumes. Without it the other two buttons work and this one says what's missing. Arcane clears the
+build cache after it has answered, so figures measured in the next ten minutes are marked as possibly out of date.
+
+The audit log records each clean-up, and says **not confirmed** when Rigging lost the answer or stopped waiting.
+
+A host added with **Add host** from this release on has the socket proxy rule for the measuring. A host added earlier
+doesn't, and the page says so:
+
+- **Set up with Add host** (there's no compose file): run **Hosts > Add host** again with the host's name and run the new
+  command there. Tick **Let Rigging start and stop apps** again if the host had it, or running it again takes that away.
+- **Run from a compose file:** add this line to the proxy's `command:`, next to the other `-allowGET` lines:
+
+```yaml
+      - '-allowGET=(/v[\d.]+)?/system/df'
+```
+
+Then recreate the proxy (`docker compose up -d`). It needs an agent from this release too.
+
 ## VPN containers
 
 **VPN** lists the VPN containers on your hosts: every gluetun, and another VPN client (its image name says VPN or
@@ -1112,6 +1154,8 @@ runs.
    | `volumes:read` | Showing when each volume was last backed up |
    | `projects:backup`, `volumes:backup` | **Back up now** |
    | `projects:down` | **Back up now** on a running project, which Arcane stops for the copy |
+   | `images:prune`, `containers:read` | Removing unused images ([disk use](#disk-use)), and checking first that it's this host |
+   | `system:prune` (optional) | Only **Clear build cache**. In Arcane it also lets the key remove volumes, so leave it out unless you want that button |
 2. Under **Settings > Container managers**, enter Arcane's address (for example `http://192.168.1.10:3552`), the key and, unless it's
    the local environment `0`, the environment. **Test**, then **Save**. Over plain `http` the key crosses the network
    in clear, so use `https` or a Docker network only the two share. A saved key is only ever sent to the address it was

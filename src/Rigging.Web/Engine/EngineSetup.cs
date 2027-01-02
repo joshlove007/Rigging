@@ -29,6 +29,7 @@ public static class EngineSetup
         services.AddSingleton<AppsService>();
         services.AddSingleton<StacksService>();
         services.AddSingleton<Vpn.VpnActions>();
+        services.AddSingleton<Disk.DiskActions>();
         services.AddSingleton<Recovery.RecoveryExportService>();
         services.AddSingleton<WirePipeline>();
         services.AddSingleton<Drift.DriftWatcher>();

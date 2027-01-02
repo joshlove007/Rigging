@@ -7,14 +7,15 @@ proposal. Sections marked
 Rigging is the wiring service of a three-part suite: [HomePort](https://github.com/joshlove007/HomePort) (the portal),
 [SHIP](https://github.com/joshlove007/SHIP) (identity) and Rigging. It wires each app, one you already run or a new
 one, into your cloud: DNS name, certificate, reverse-proxy route, gate rule, sign-in client, portal tab, health check
-and backup policy. It doesn't run apps and isn't a container manager; that stays with the tool you like (Arcane first,
-Komodo later), docked into HomePort.
+and backup policy. The apps run on your Docker: Rigging starts, stops and redeploys them and shows what they use (CPU,
+memory and disk), but it streams no logs and opens no shells. For that, keep the tool you like (Arcane first, Komodo
+later), docked into HomePort.
 
 ## 1. Goals and non-goals
 
 | Goals | Non-goals |
 | --- | --- |
-| Wire an existing app in minutes, with no file edited by hand, and unwire it leaving nothing behind | A container manager (logs, shells, image browsing: that's Arcane, Komodo, Portainer) |
+| Wire an existing app in minutes, with no file edited by hand, and unwire it leaving nothing behind | Log streaming or shells into containers (Arcane, Komodo, Portainer). Starting and stopping apps, their CPU and memory, and disk use are in |
 | Show, for every app on a host, what it's wired to and what's missing | Our own reverse proxy or gate (HomePort has one) or identity provider (SHIP) |
 | Work with what people already run: runtimes, proxies, DNS hosts, sign-in | Billing, a public SaaS, Kubernetes in the first milestones |
 | Be safe to give the Docker socket and the DNS key to | Taking over containers nobody asked it to manage |
@@ -145,6 +146,8 @@ can't forge (§5.3).
 | `images.updates` | Read | `images.updates` | Which digest each of the host's own images' tags points at now, from its registry: anonymous manifest `HEAD`, at most every 6 hours per image, backing off on 429 (FEAT-003) |
 | `cert.ensure`, `cert.status` | Write / read | `cert.status` | Watch an existing certificate, or ACME DNS-01 later |
 | `route.upsert`, `route.delete` | Write | | Proxies the agent writes to (Caddy, Traefik files, NPM). The HomePort gate goes through HomePort |
+| `disk.usage` | Read | | What images, volumes and the build cache take, from Docker's `/system/df`. Names and sizes only, measured about once a day |
+| `disk.cleanup` | Write | | Unused images or build cache, removed by Arcane once it shows it has one of this host's containers. Never volumes |
 | `arcane.backups` | Read | ✅ | Each app's volumes and writable host folders, and when Arcane last backed each up, from its project and volume backup records. Read only; Arcane keeps the repository password |
 | `arcane.backup` | Write | ✅ | "Back up now" for one app, through Arcane (its project backup, stopped for the copy, then volumes outside it). Never stops Arcane or Rigging |
 | `backup.run`, `backup.restore` | Write | | After v1. Restore always goes to a new volume first |

@@ -133,6 +133,8 @@ internal sealed class StepUp(
     public const string SettingKey = "security.confirm";
     public const string RestoredKey = "security.confirm.restored";
     public const string WeakenedAction = "settings.confirm.weakened";
+    // In that entry's detail, before the list of what asks less now: "<name> <before> to <after>", comma separated.
+    public const string WeakerMark = "; weaker: ";
     public const string ChangedAction = "settings.confirm.changed";
     public const string RestoredAction = "settings.confirm.restored";
 
@@ -426,8 +428,14 @@ internal sealed class StepUp(
             // The copy beside the database holds the stronger of the two until the database has the new one, so a stop
             // half way through never ends up weaker than what was asked for.
             WriteCopy(ConfirmPolicy.Stronger(current, next));
+            var details = $"from {current.Describe()} to {next.Describe()}";
+            if (weaker)
+            {
+                details += WeakerMark + string.Join(", ", current.Weakenings(next).Select(w => $"{w.Setting} {w.Before} to {w.After}"));
+            }
+
             await HomePortSettings.WriteAsync(db, SettingKey, s => s.Value = next.Serialize(), actor.Name, actor.Address,
-                weaker ? WeakenedAction : ChangedAction, $"from {current.Describe()} to {next.Describe()}", CancellationToken.None);
+                weaker ? WeakenedAction : ChangedAction, details, CancellationToken.None);
             WriteCopy(next);
             await db.Settings.Where(s => s.Key == RestoredKey).ExecuteDeleteAsync(CancellationToken.None);
             return ConfirmSaved.Saved;

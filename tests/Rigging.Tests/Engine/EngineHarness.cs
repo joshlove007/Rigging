@@ -173,6 +173,7 @@ internal sealed class EngineHarness : IAsyncDisposable
             AlertsWorking = () => h.AgentAlertsWorking,
         };
         var apps = new AppActions(store.Arcane, () => h.Docker, h.Arcane, jobs, log);
+        var cleanup = new DiskCleanup(store.Arcane, () => h.Docker, h.Arcane, jobs, log);
         var backups = new AppBackupOperations(store.Arcane, () => h.Docker, h.Arcane, jobs, log, TimeProvider.System)
         {
             PollEvery = TimeSpan.FromMilliseconds(5),
@@ -209,6 +210,7 @@ internal sealed class EngineHarness : IAsyncDisposable
             Edge = h.Edge,
             Library = library,
             Apps = apps,
+            Cleanup = cleanup,
             Backups = backups,
             Jobs = jobs,
             Router = router,

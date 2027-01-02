@@ -36,6 +36,8 @@ public sealed class SocketProxyTests
         var used = Assert.Single(stats.Containers);
         Assert.NotNull(used.CpuPercent);
         Assert.True(used.MemoryBytes > 0);
+        var disk = await operations.DiskUsageAsync(true, ct);
+        Assert.False(disk.Blocked);
 
         using var writes = DockerWriteClient.FromEnvironment();
         var calls = await writes.ProbeAsync(ct);
