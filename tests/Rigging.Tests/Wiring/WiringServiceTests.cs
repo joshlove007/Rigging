@@ -113,7 +113,7 @@ public sealed class WiringServiceTests
         var draft = (await wiring.DraftUnwireAsync(BaseUrl, Token, "rigging-wire-abc", Ct)).Draft!;
 
         var steps = draft.Body["steps"]!.AsArray();
-        Assert.Equal(["tab.delete:12", "tab.delete:14", "gate.app.delete:7"], steps.Select(s => $"{s!["op"]}:{s["id"]}"));
+        Assert.Equal(["gate.app.delete:7", "tab.delete:12", "tab.delete:14"], steps.Select(s => $"{s!["op"]}:{s["id"]}"));
         Assert.Equal(new Drafted(null), await wiring.DraftUnwireAsync(BaseUrl, Token, "rigging-wire-gone", Ct));
     }
 
