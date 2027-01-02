@@ -253,4 +253,27 @@ public sealed class ComposeRedactorTests
     [InlineData("services:\n  a:\n    environment:\n      A: one\n      A: two")]
     [InlineData("just words")]
     public void A_file_it_cant_be_sure_of_is_left_out(string file) => Assert.Null(ComposeRedactor.Redact(file));
+
+    [Fact]
+    public void A_leading_byte_order_mark_reads_like_none()
+    {
+        const string Compose = "services:\n  web:\n    image: nginx\n    environment:\n      MODE: CanaryMode\n";
+        var plain = ComposeRedactor.Redact(Compose);
+
+        Assert.NotNull(plain);
+        Assert.Equal(plain, ComposeRedactor.Redact("\uFEFF" + Compose));
+    }
+
+    [Fact]
+    public void A_byte_order_mark_in_an_env_file_doesnt_hide_a_variable()
+    {
+        const string Env = "DB_PASSWORD=CanaryPassword1\nTZ=UTC\n";
+
+        // At the start, and where the export joins one file after another.
+        var (names, secrets) = ComposeRedactor.Env("\uFEFF" + Env + "\n\uFEFFAPI_TOKEN=CanaryToken22\n");
+
+        Assert.Equal(["DB_PASSWORD", "TZ", "API_TOKEN"], names);
+        Assert.Contains("CanaryPassword1", secrets);
+        Assert.Contains("CanaryToken22", secrets);
+    }
 }
