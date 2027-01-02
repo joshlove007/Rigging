@@ -227,11 +227,14 @@ internal sealed partial class OidcEvents(
             ? DateTimeOffset.FromUnixTimeSeconds(Math.Clamp(at, 0, now.ToUnixTimeSeconds()))
             : null;
 
-        // A confirm asked for a new sign-in (prompt=login). Whether the provider did one is the profile's §2.2 rule, asked
-        // of the ID token before userinfo adds anything. A "no" isn't a failure by itself: confirm-its-you lets a recent
-        // sign-in to Rigging stand in for a provider that can't, on an account with nothing else to confirm with.
+        // A confirm asked for a new sign-in (prompt=login, max_age=0). Whether the provider did one is asked of the ID
+        // token before userinfo adds anything: the profile's §2.2 rule for that request, then confirm-its-you's stricter
+        // one, later than the start with no allowance before it. A "no" isn't a failure by itself: confirm-its-you lets a
+        // recent sign-in to Rigging stand in for a provider other than SHIP that can't, on an account with nothing else.
         var begun = Ticks(items, StartedItem) is { } ticks ? new DateTimeOffset(ticks, TimeSpan.Zero) : now;
-        var signedInAgain = steppingUp && IdTokenRules.Refusal(header, claims, expect with { RequestedAt = begun }) is null;
+        var signedInAgain = steppingUp
+            && IdTokenRules.Refusal(header, claims, expect with { RequestedAt = begun, MaxAgeSeconds = 0 }) is null
+            && StepUp.SignedInFor(IdTokenRules.Number(claims, "auth_time"), begun, now);
 
         // Claims the ID token lacks may come from userinfo.
         claims = await WithUserInfoAsync(context, provider, claims);

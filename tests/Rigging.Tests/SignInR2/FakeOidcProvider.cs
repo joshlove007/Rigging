@@ -91,7 +91,8 @@ public sealed class FakeOidcProvider
         var query = QueryHelpers.ParseQuery(authorizeRequest.Query).ToDictionary(p => p.Key, p => p.Value.ToString(), StringComparer.Ordinal);
         LastAuthorize = query;
         var code = Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
-        _codes[code] = new Grant(subject, query["nonce"], query["code_challenge"], query["code_challenge_method"], query["redirect_uri"]);
+        _codes[code] = new Grant(subject, query["nonce"], query["code_challenge"], query["code_challenge_method"], query["redirect_uri"],
+            query.GetValueOrDefault("prompt") == "login");
         return QueryHelpers.AddQueryString(query["redirect_uri"], new Dictionary<string, string?> { ["code"] = code, ["state"] = query["state"] });
     }
 
@@ -210,7 +211,9 @@ public sealed class FakeOidcProvider
             ["nonce"] = grant.Nonce,
             ["iat"] = now,
             ["exp"] = now + 300,
-            ["auth_time"] = now - 5,
+            // Asked to sign them in again, the sign-in is after the request: the next second, since auth_time has no
+            // fraction and these tests answer at once.
+            ["auth_time"] = grant.SignInAsked ? now + 1 : now - 5,
             ["sid"] = "provider-session-" + grant.Subject,
             ["preferred_username"] = grant.Subject + "@example.com",
         };
@@ -232,7 +235,7 @@ public sealed class FakeOidcProvider
     private static HttpResponseMessage Error(HttpStatusCode status, string error) =>
         new(status) { Content = new StringContent(JsonSerializer.Serialize(new { error }), Encoding.UTF8, "application/json") };
 
-    private sealed record Grant(string Subject, string Nonce, string Challenge, string ChallengeMethod, string RedirectUri);
+    private sealed record Grant(string Subject, string Nonce, string Challenge, string ChallengeMethod, string RedirectUri, bool SignInAsked);
 }
 
 /// <summary>The backchannel for several fake providers, each answering for its own issuer.</summary>

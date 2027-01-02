@@ -608,7 +608,7 @@ public sealed class ProfileVectorR2Tests
             DateTimeOffset.FromUnixTimeSeconds(context.GetProperty("now").GetInt64()),
             maxAgeElement.ValueKind == JsonValueKind.Number ? maxAgeElement.GetInt64() : null,
             admin,
-            RequestedAt: prompt == "login" ? DateTimeOffset.FromUnixTimeSeconds(testCase.GetProperty("requestedAt").GetInt64()) : null);
+            RequestedAt: testCase.TryGetProperty("requestedAt", out var requested) ? DateTimeOffset.FromUnixTimeSeconds(requested.GetInt64()) : null);
 
         var refusal = IdTokenRules.Refusal(header, claims, expect);
 

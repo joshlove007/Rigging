@@ -83,12 +83,13 @@ internal static class IdTokenRules
 
         var hasAuthTime = claims.TryGetProperty("auth_time", out _);
         var authTime = Number(claims, "auth_time");
-        // A new sign-in was asked for, so the token has to say when it happened, and not before the request. The profile
-        // names max_age=0 in that rule, so Rigging passes a step-up here and not as MaxAgeSeconds = 0: measured from now,
-        // a slow second factor would make a new sign-in look old.
+        // prompt=login and max_age=0 ask for a new sign-in: the token says when it happened, and not before the request.
+        // max_age=0 is judged only that way, since measured from now a slow second factor would make a new sign-in look
+        // old. A larger max_age is measured from now, and with prompt=login both rules apply.
+        var newSignIn = expect.RequestedAt is not null || expect.MaxAgeSeconds == 0;
         if ((hasAuthTime && (authTime is null || authTime > now + skew)) ||
-            (expect.MaxAgeSeconds is { } maxAge && (authTime is null || now - authTime > maxAge + skew)) ||
-            (expect.RequestedAt is { } requested && (authTime is null || authTime < requested.ToUnixTimeSeconds() - skew)))
+            (expect.MaxAgeSeconds is > 0 and var maxAge && (authTime is null || now - authTime > maxAge + skew)) ||
+            (newSignIn && (authTime is null || expect.RequestedAt is not { } requested || authTime < requested.ToUnixTimeSeconds() - skew)))
         {
             return "auth-time";
         }

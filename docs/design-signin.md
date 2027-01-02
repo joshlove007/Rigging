@@ -21,7 +21,7 @@ The owner's goal: "sign-ins figured out. It needs to do both LDAP and SSO with a
 | Roles | One role, Admin. The mapping already names the role, so a Viewer role can be added later without changing the config format |
 | MFA | OIDC must prove MFA (`amr`/`acr`); otherwise Rigging's TOTP, or a refusal where the provider is set to require it (SHIP). LDAP and break-glass always use Rigging's TOTP |
 | Sessions | Today's server-side sessions and `CredentialStamp`. An external admin's authorization has a stored deadline, enforced for pages, live pages and API tokens. Losing access at the provider stops everything within one window (section 4) |
-| Shared code | None for now (agreed with HomePort and SHIP). Rigging mirrors HomePort's setting names and CLI shape, and follows the OwnWaters sign-in profile 1.3 (in joshlove007/OwnWaters: `docs/suite/sign-in-profile.md`), running its vectors (`docs/suite/sign-in-vectors.json`) |
+| Shared code | None for now (agreed with HomePort and SHIP). Rigging mirrors HomePort's setting names and CLI shape, and follows the OwnWaters sign-in profile 1.4 (in joshlove007/OwnWaters: `docs/suite/sign-in-profile.md`), running its vectors (`docs/suite/sign-in-vectors.json`) |
 
 ## 2. Sign-in methods
 
@@ -344,10 +344,10 @@ The ID token checks are the OwnWaters sign-in profile's §2.2, with its reason t
 - Clock skew is 60 seconds: `exp` after now minus 60 s; `iat` and `nbf` not after now plus 60 s.
 - **`auth_time` in the future is refused**, even when `max_age` was sent: not after now plus 60 s. When Rigging sent
   `max_age`, `auth_time` must be present and now minus `auth_time` at most `max_age` plus 60 s.
-- **A step-up (`prompt=login`, `max_age=0`)** counts as a new sign-in only when `auth_time` is present and not before
-  Rigging started the request, minus 60 s. It isn't also measured from now, which would refuse a sign-in whose second
-  factor took over a minute. A token that fails only this can still confirm where confirm-its-you allows the recent
-  sign-in instead.
+- **A step-up (`prompt=login`, `max_age=0`)** is judged from when Rigging started the request, never from now, which
+  would refuse a sign-in whose second factor took over a minute. The profile allows 60 s before the start; confirming
+  it's them is stricter (confirm-its-you): `auth_time` must be later than the start. A token that fails only this can
+  still confirm with a provider other than SHIP, where confirm-its-you allows the recent sign-in instead.
 - The stock ASP.NET handler doesn't do all of this: it accepts `aud` when any value matches, only warns about a
   missing `azp`, allows five minutes of skew, and doesn't check a future `iat` or `auth_time`. R2 adds its own
   audience validator, a 60 s `ClockSkew` and explicit `iat`, `azp` and `auth_time` checks.
@@ -690,8 +690,8 @@ Setting names follow HomePort's `oidc` and `ldap` settings where they mean the s
   authorization (sessions end, `AuthorizedUntil` cleared, API tokens paused); without it the gate turns it away,
   which the test records so a missing rule shows up.
 - **OwnWaters sign-in profile vectors:** the profile is `docs/suite/sign-in-profile.md` in joshlove007/OwnWaters,
-  version 1.3, the vectors `docs/suite/sign-in-vectors.json`. Rigging vendors a copy pinned to OwnWaters commit
-  `3073af3` at `tests/vectors/ownwaters-sign-in-vectors.json`, with that commit noted next to it, and never fetches it
+  version 1.4, the vectors `docs/suite/sign-in-vectors.json`. Rigging vendors a copy pinned to OwnWaters commit
+  `02a1cf3` at `tests/vectors/ownwaters-sign-in-vectors.json`, with that commit noted next to it, and never fetches it
   at test time; a newer version comes in by a deliberate change. Each section runs as one data-driven theory that
   merges a case with its section's `base` as the profile's §7 says (one level deep, `null` removes a key):
   `groupMapping` and `objectGuid` in R1, `idToken` and `pkce` in R2, `ldapFilterEscape`, `ldapDnEscape` and

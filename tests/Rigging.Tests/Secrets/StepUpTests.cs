@@ -314,9 +314,11 @@ public sealed class StepUpTests
     }
 
     [Theory]
-    [InlineData(2, true)]
-    [InlineData(11, false)]
-    public async Task An_account_with_nothing_here_and_a_provider_that_doesnt_ask_again_needs_a_sign_in_just_before(int minutes, bool expected)
+    [InlineData("entra", 2, true)]
+    [InlineData("entra", 11, false)]
+    [InlineData("ship", 2, false)]
+    public async Task An_account_with_nothing_here_and_a_provider_that_doesnt_ask_again_needs_a_sign_in_just_before(
+        string id, int minutes, bool expected)
     {
         await using var factory = new RiggingFactory();
         _ = factory.CreateClient();
@@ -325,11 +327,11 @@ public sealed class StepUpTests
             db.Admins.Where(a => a.Id == admin.Id).ExecuteUpdateAsync(s => s.SetProperty(a => a.PasswordHash, (string?)null), Ct));
         var session = AdminSessions.HashToken(await WebAuthSupport.AddSessionAsync(factory, admin.Id, s =>
         {
-            s.Method = SessionMethods.Oidc("entra");
+            s.Method = SessionMethods.Oidc(id);
             s.SecondFactor = SecondFactors.Provider;
             s.CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-minutes);
         }));
-        var provider = SignInSettings.NewProvider("entra", "entra") with
+        var provider = SignInSettings.NewProvider(id, id) with
         {
             Enabled = true, Issuer = "https://login.example.test/tenant/v2.0", TwoFactor = TwoFactorRule.Provider,
         };
@@ -341,6 +343,8 @@ public sealed class StepUpTests
             db, session, provider, "person-1", new GroupList([], false), true, again, DateTimeOffset.UtcNow, generation, scope, null, Ct));
 
         Assert.Equal(expected, await Confirm(ConfirmGroup.Recovery, again: false));
+        // A new sign-in counts with either.
+        Assert.True(await Confirm(ConfirmGroup.Recovery, again: true));
         // The frame guard's ask is never answered by a provider, however recent the sign-in.
         Assert.False(await Confirm(ConfirmScope.ForSubmit("apps.delete"), again: false));
         Assert.False(await Confirm(ConfirmScope.ForSubmit("apps.delete"), again: true));

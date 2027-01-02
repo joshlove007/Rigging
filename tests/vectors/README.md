@@ -1,7 +1,7 @@
 # OwnWaters sign-in profile vectors
 
 `ownwaters-sign-in-vectors.json` is a pinned copy of `docs/suite/sign-in-vectors.json` from
-[OwnWaters](https://github.com/joshlove007/OwnWaters) at commit `3073af3` (profile version 1.3). Tests never fetch it;
+[OwnWaters](https://github.com/joshlove007/OwnWaters) at commit `02a1cf3` (profile version 1.4). Tests never fetch it;
 a newer version comes in by replacing this file and this note on purpose.
 
 | Section | Runs in |
