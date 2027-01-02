@@ -9,7 +9,7 @@
         <span class="rg-small">@Preview.Text</span>
     </p>
     @if (Preview.State == SideDoorState.Open
-        || (Preview.State == SideDoorState.NoOpenPorts && (Preview.Ports.Count > 0 || Preview.Shared.Count > 0 || Preview.Joined.Count > 0)))
+        || (Preview.State == SideDoorState.NoOpenPorts && (Preview.Ports.Count > 0 || Preview.Shared.Count > 0)))
     {
         <details class="rg-notes">
             <summary>What closing it would change</summary>
@@ -38,15 +38,9 @@
                     foreach (var network in Preview.Shared)
                     {
                         <li>
-                            It leaves the network <code>@network.Name</code>, so these lose their way to it:
-                            @string.Join(", ", network.Apps). A network its own Compose file makes is kept.
-                        </li>
-                    }
-                    foreach (var network in Preview.Joined)
-                    {
-                        <li>
-                            It stays on its own network <code>@network.Name</code>, so these, which joined it, would still
-                            reach the app: @string.Join(", ", network.Apps).
+                            It shares the network <code>@network.Name</code> with @string.Join(", ", network.Apps). If its
+                            own Compose file makes that network, it stays and they can still reach the app. If not, the app
+                            leaves it and they lose their way to it. Rigging can't tell which from here.
                         </li>
                     }
                     <li>HomePort's gate gets a private network to it, and its other containers, such as a database, stay as they are.</li>

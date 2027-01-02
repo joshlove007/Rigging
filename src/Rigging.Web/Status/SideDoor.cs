@@ -55,15 +55,6 @@ public static class SideDoor
             .Where(n => n.Apps.Count > 0)
             .ToList();
 
-        // Closing keeps the app's own Compose networks (design 2.1), so whoever joined one of those stays.
-        var project = Project(app);
-        var projects = hostApps.Select(Project).Append(project).OfType<string>().ToList();
-        bool Own(SideDoorNetwork network) => project is not null && project == projects
-            .Where(p => network.Name.StartsWith(p + "_", StringComparison.Ordinal))
-            .MaxBy(p => p.Length);
-        var shared = used.Where(n => !Own(n)).ToList();
-        var joined = used.Where(Own).ToList();
-
         // A network Rigging can't name the kind of may be the LAN itself (macvlan), so nothing is promised about it.
         var unclear = attached.FirstOrDefault(name =>
             networks?.FirstOrDefault(n => n.Name == name)?.Driver is not ("bridge" or "overlay" or "macvlan" or "ipvlan"));
@@ -94,7 +85,7 @@ public static class SideDoor
         };
 
         return new SideDoorPreview(
-            state, text, ports, shared, joined, app.Containers.All(c => c.Compose is not null),
+            state, text, ports, used, app.Containers.All(c => c.Compose is not null),
             state == SideDoorState.Open ? unclear : null);
     }
 
@@ -114,8 +105,6 @@ public static class SideDoor
             : $"{fixedPorts} and a port that Docker picks when it starts";
     }
 
-    private static string? Project(AppRow app) => app.Containers.Select(c => c.Compose?.Project).FirstOrDefault(p => p is not null);
-
     // Why it can't be closed at all, in words, or null (design 2.3).
     private static string? Blocker(
         AppRow app, IReadOnlyList<AppRow> hostApps, IReadOnlyList<NetworkInfo>? networks, string? edgeContainer,
@@ -126,9 +115,15 @@ public static class SideDoor
             return "Rigging or HomePort need this one to be reachable, so Rigging won't close it.";
         }
 
-        if (needed is not null && needed.Addresses.Any(address => Serves(app, address, needed.HostAddresses)))
+        var leads = needed?.Addresses.Select(address => Serves(app, address, needed.HostAddresses)).ToList() ?? [];
+        if (leads.Contains(true))
         {
             return "An address Rigging is set to use (its own, HomePort's or Arcane's) leads here, so Rigging won't close it.";
+        }
+
+        if (leads.Contains(null))
+        {
+            return "An address Rigging is set to use (its own, HomePort's or Arcane's) may lead here. Rigging can't tell, so it won't close it.";
         }
 
         if (app.Containers.Any(c => c.Risk.HostNetwork))
@@ -156,18 +151,17 @@ public static class SideDoor
 
     private static string Name(ContainerInfo container) => AppGrouping.ContainerName(container);
 
-    // By a route for its name, by a container's name on a network, or by a port published on this host's address.
-    private static bool Serves(AppRow app, Uri address, IReadOnlyList<string> hostAddresses)
+    // By a gate route for its name, or however the route matching would find a container (EndpointMatcher).
+    private static bool? Serves(AppRow app, Uri address, IReadOnlyList<string> hostAddresses)
     {
-        var host = EndpointMatcher.NormalizeAddress(address.IdnHost);
-        bool Same(string? name) => string.Equals(name, host, StringComparison.OrdinalIgnoreCase);
-        var here = address.IsLoopback || Same("host.docker.internal")
-            || hostAddresses.Any(a => Same(EndpointMatcher.NormalizeAddress(a)));
+        var endpoint = new EndpointMatcher.Endpoint(EndpointMatcher.NormalizeAddress(address.IdnHost), address.Port);
+        if (app.Status.Route.Routes.Any(r => string.Equals(r.Host, endpoint.Host, StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
 
-        return app.Status.Route.Routes.Any(r => Same(r.Host))
-            || app.Containers.Any(c => Same(Name(c)) || Same(c.Compose?.Service)
-                || c.Networks.Any(n => n.Aliases.Any(Same))
-                || (here && c.Ports.Any(p => p.HostPort == address.Port)));
+        var leads = app.Containers.Select(c => EndpointMatcher.LeadsTo(c, endpoint, hostAddresses)).ToList();
+        return leads.Contains(true) ? true : leads.Contains(null) ? null : false;
     }
 
     // The named container is matched as the route matching does (EndpointMatcher): an id only by 12 characters or more.
@@ -203,10 +197,12 @@ public sealed record SideDoorPort(string Container, int HostPort, int ContainerP
 /// <summary>A network this app shares with other apps. The names are untrusted text.</summary>
 public sealed record SideDoorNetwork(string Name, IReadOnlyList<string> Apps);
 
-/// <param name="Shared">Networks closing would take the app off, with the apps that would lose it.</param>
-/// <param name="Joined">The app's own Compose networks that other apps joined: closing keeps those.</param>
+/// <param name="Shared">
+/// Networks other apps are on with it. Closing would take it off the ones other stacks share and keep the ones its own
+/// Compose file makes; the inventory doesn't say which is which.
+/// </param>
 /// <param name="Compose">Every container belongs to a compose project, which closing it completely needs.</param>
 /// <param name="UnclearNetwork">A network whose kind isn't known, for an app with open ports.</param>
 public sealed record SideDoorPreview(
     SideDoorState State, string Text, IReadOnlyList<SideDoorPort> Ports, IReadOnlyList<SideDoorNetwork> Shared,
-    IReadOnlyList<SideDoorNetwork> Joined, bool Compose, string? UnclearNetwork = null);
+    bool Compose, string? UnclearNetwork = null);

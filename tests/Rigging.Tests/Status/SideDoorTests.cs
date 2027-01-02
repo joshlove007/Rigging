@@ -111,18 +111,17 @@ public sealed class SideDoorTests
     }
 
     [Fact]
-    public void An_app_that_joined_its_own_network_keeps_its_way_to_it()
+    public void A_shared_network_is_listed_without_guessing_who_made_it()
     {
+        // Compose would name its own network immich_default, but so could anyone else: the inventory doesn't say.
         var immich = Row("immich", Inv.Container("immich", project: "immich", service: "server",
             ports: [Inv.Port("0.0.0.0", 2283, 2283)], networks: [Inv.Net("immich_default")]));
         var backup = Row("backup", Inv.Container("backup", project: "backup", service: "backup", networks: [Inv.Net("immich_default")]));
 
-        var preview = SideDoor.Preview(immich, [immich, backup], Bridges("immich_default"));
+        var shared = Assert.Single(SideDoor.Preview(immich, [immich, backup], Bridges("immich_default")).Shared);
 
-        Assert.Empty(preview.Shared);
-        Assert.Equal(["backup"], Assert.Single(preview.Joined).Apps);
-        // For the app that joined it, it's a network it would lose.
-        Assert.Equal("immich_default", Assert.Single(SideDoor.Preview(backup, [immich, backup], Bridges("immich_default")).Shared).Name);
+        Assert.Equal("immich_default", shared.Name);
+        Assert.Equal(["backup"], shared.Apps);
     }
 
     [Theory]
@@ -177,18 +176,38 @@ public sealed class SideDoorTests
     }
 
     [Theory]
-    // By the name of a container on a shared network, by a published port on the host's address, and by loopback.
+    // By the name of a container on a network, by a published port on the host's address, and by loopback.
     [InlineData("http://panel:3552")]
     [InlineData("http://192.168.1.10:8443")]
     [InlineData("http://localhost:8443")]
+    // By its address on a Docker network (Inv.Net gives 172.20.0.2).
+    [InlineData("http://172.20.0.2:3552")]
     public void Whatever_serves_an_address_Rigging_uses_is_never_closed(string address)
     {
-        var app = Row("panel", Inv.Container("panel", "example/renamed", ports: [Inv.Port("0.0.0.0", 8443, 3552)]));
+        var app = Row("panel", Inv.Container("panel", "example/renamed",
+            ports: [Inv.Port("0.0.0.0", 8443, 3552)], networks: [Inv.Net("apps")]));
         var needed = new SideDoorNeeded([new Uri(address)], ["192.168.1.10"]);
 
         Assert.Equal(SideDoorState.CantClose, SideDoor.Preview(app, [app], [], needed: needed).State);
         var elsewhere = new SideDoorNeeded([new Uri("http://192.168.1.20:8443"), new Uri("http://other:3552")], ["192.168.1.10"]);
         Assert.Equal(SideDoorState.Open, SideDoor.Preview(app, [app], [], needed: elsewhere).State);
+    }
+
+    [Fact]
+    public void A_port_published_elsewhere_or_over_UDP_does_not_serve_the_address()
+    {
+        var needed = new SideDoorNeeded([new Uri("http://192.168.1.10:8443")], ["192.168.1.10", "192.168.1.11"]);
+        var elsewhere = Row("a", Inv.Container("a", ports: [Inv.Port("192.168.1.11", 8443, 80)]));
+        var udp = Row("b", Inv.Container("b",
+            ports: [new PortBinding("0.0.0.0", 8443, 80, "udp"), Inv.Port("0.0.0.0", 9000, 80)]));
+        // IPv6 only: it may or may not answer on a name.
+        var maybe = Row("c", Inv.Container("c", ports: [Inv.Port("::", 8443, 80)]));
+
+        Assert.Equal(SideDoorState.Open, SideDoor.Preview(elsewhere, [elsewhere], [], needed: needed).State);
+        Assert.Equal(SideDoorState.Open, SideDoor.Preview(udp, [udp], [], needed: needed).State);
+        var preview = SideDoor.Preview(maybe, [maybe], [], needed: new([new Uri("http://nas:8443")], ["nas"]));
+        Assert.Equal(SideDoorState.CantClose, preview.State);
+        Assert.Contains("may lead here", preview.Text, StringComparison.Ordinal);
     }
 
     [Fact]
