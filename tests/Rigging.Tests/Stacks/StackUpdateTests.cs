@@ -26,6 +26,8 @@ public sealed partial class StackOperationsTests
     private HealthState _newHealth = HealthState.None;
     private string _bad = "server-new";
     private bool _stepEnds = true;
+    private Action? _looking;
+    private int _stepExit;
     private HealthState _stepHealth = HealthState.None;
     private int _restarts;
 
@@ -57,7 +59,11 @@ public sealed partial class StackOperationsTests
                 Networks = [new(DefaultNetwork, "immich_default")],
                 HostNetworks = [new("immich_default", []), new("bridge", [])],
                 // Each look at a container is ten seconds on the agent's clock.
-                Asked = () => _time.Advance(TimeSpan.FromSeconds(10)),
+                Asked = () =>
+                {
+                    _time.Advance(TimeSpan.FromSeconds(10));
+                    _looking?.Invoke();
+                },
             }, _ => Task.FromResult(_arcane),
             new ProjectRegistry(_state, _store), _settings, _store, _alerts, _ => Task.FromResult(_probe), _time)
         {
@@ -98,7 +104,7 @@ public sealed partial class StackOperationsTests
                 var ends = c.RestartPolicy == "no" && _stepEnds;
                 _containers[at] = new(c.Id, c.Name, ends ? ContainerState.Exited : ContainerState.Running,
                     ends ? _stepHealth : bad ? _newHealth : HealthState.None, c.RestartPolicy, c.Created, c.Image, c.Compose, c.Ports, c.Networks, c.Mounts,
-                    c.LabelKeys, c.AllowedLabels, c.Risk, ends ? 0 : null,
+                    c.LabelKeys, c.AllowedLabels, c.Risk, ends ? _stepExit : null,
                     Runtime: new ContainerRuntime(bad ? _restarts : 0, false, null, null));
             }
         };
@@ -380,12 +386,13 @@ public sealed partial class StackOperationsTests
         _docker.Runs(id, "server-old");
     }
 
-    private static string RenderedWithStep()
+    private static string RenderedWithStep(Action<JsonNode>? change = null)
     {
         var doc = JsonNode.Parse(Rendered())!;
         var step = doc["services"]!["server"]!.DeepClone();
         doc["services"]!["server"]!["depends_on"]!["migrate"] = JsonNode.Parse("{\"condition\":\"service_completed_successfully\",\"required\":true}");
         doc["services"]!["migrate"] = step;
+        change?.Invoke(step);
         return doc.ToJsonString();
     }
 
@@ -661,6 +668,142 @@ public sealed partial class StackOperationsTests
 
         Assert.False(reply.Ok);
         Assert.Contains("needs db, which isn't running", reply.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0, null)]
+    [InlineData(1, "migrate didn't finish well")]
+    public async Task A_step_that_isnt_recreated_must_have_ended_well(int exit, string? refused)
+    {
+        var ops = await UpdatableAsync(WithStep);
+        _compose!.Rendered = RenderedWithStep(step => step["image"] = "example.com/migrator:1");
+        _containers[^1] = With(_containers[^1], exit: exit);
+        var reply = await UpdateAsync(ops);
+
+        if (refused is null)
+        {
+            var done = await FinishedAsync(await UpdateAsync(ops, reply.Plan!.Hash));
+            Assert.True(done.Ok, done.Message);
+            Assert.Equal(["server"], _compose.Recreated.Single());
+        }
+        else
+        {
+            Assert.False(reply.Ok);
+            Assert.Contains(refused, reply.Message, StringComparison.Ordinal);
+            Assert.Empty(_docker.Pulled);
+        }
+    }
+
+    [Fact]
+    public async Task A_step_that_fails_just_before_the_start_is_seen_though_it_wasnt_recreated()
+    {
+        var ops = await UpdatableAsync(WithStep);
+        _compose!.Rendered = RenderedWithStep(step => step["image"] = "example.com/migrator:1");
+        var plan = (await UpdateAsync(ops)).Plan!;
+        _compose.Applying = () =>
+        {
+            _compose.Applying = null;
+            _containers[^1] = With(_containers[^1], exit: 1);
+        };
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+
+        Assert.False(done.Ok);
+        Assert.Contains("migrate failed, so immich-server wasn't started", done.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task A_service_asked_for_that_cant_be_updated_is_refused_though_its_step_could()
+    {
+        var ops = await UpdatableAsync(WithStep);
+        var doc = JsonNode.Parse(RenderedWithStep())!;
+        doc["services"]!["server"]!["deploy"] = JsonNode.Parse("{\"replicas\":2}");
+        _compose!.Rendered = doc.ToJsonString();
+        var reply = await UpdateAsync(ops, service: "server");
+
+        Assert.False(reply.Ok);
+        Assert.Null(reply.Plan);
+        Assert.Contains("ask for 2 of server", reply.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task What_a_service_says_it_can_do_without_doesnt_stop_it()
+    {
+        var ops = await UpdatableAsync();
+        _compose!.Rendered = Rendered().Replace(
+            "\"condition\": \"service_healthy\", \"required\": true", "\"condition\": \"service_healthy\", \"required\": false", StringComparison.Ordinal);
+        _containers[1] = With(_containers[1], health: HealthState.Unhealthy);
+        var plan = (await UpdateAsync(ops)).Plan!;
+        Assert.Contains(plan.Steps, s => s.StartsWith("db isn't healthy. server says it can do without it", StringComparison.Ordinal));
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+
+        Assert.True(done.Ok, done.Message);
+        Assert.Contains("db failed; immich-server was started without it", done.Message, StringComparison.Ordinal);
+        Assert.Single(_compose.Applied);
+    }
+
+    [Fact]
+    public async Task An_optional_step_that_fails_doesnt_undo_the_update()
+    {
+        var ops = await UpdatableAsync(WithStep);
+        _compose!.Rendered = RenderedWithStep().Replace(
+            "service_completed_successfully\",\"required\":true", "service_completed_successfully\",\"required\":false", StringComparison.Ordinal);
+        _stepExit = 1;
+        var plan = (await UpdateAsync(ops)).Plan!;
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash));
+
+        Assert.True(done.Ok, done.Message);
+        Assert.Contains("the compose files say the rest can do without it", done.Message, StringComparison.Ordinal);
+        Assert.Single(_compose.Applied);
+    }
+
+    [Fact]
+    public async Task One_that_passed_and_turns_unhealthy_while_another_starts_goes_back()
+    {
+        var ops = await UpdatableAsync();
+        var newDb = "sha256:" + new string('4', 64);
+        _registry.Tags["/v2/library/postgres/manifests/16"] = newDb;
+        _docker.Registry(DbRepo, newDb, "db-new");
+        (_bad, _newHealth) = ("server-new", HealthState.Starting);
+        var plan = (await UpdateAsync(ops)).Plan!;
+        var looks = 0;
+        _looking = () =>
+        {
+            // Well after the database passed, and before the three minutes are over.
+            if (_containers[0].State == ContainerState.Running && _docker.ImageOf(_containers[0].Id) == "server-new" && ++looks == 14)
+            {
+                _containers[1] = With(_containers[1], health: HealthState.Unhealthy);
+            }
+        };
+        var done = await FinishedAsync(await UpdateAsync(ops, plan.Hash, anyway: true));
+
+        Assert.False(done.Ok);
+        Assert.Contains("immich-db is unhealthy", done.Message, StringComparison.Ordinal);
+        Assert.Contains("went back to the version before", done.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Paths_with_a_dollar_are_compared_as_docker_has_them()
+    {
+        var target = UpdateDocument.Build(
+            "{\"services\":{\"a\":{\"image\":\"x\",\"volumes\":[{\"type\":\"bind\",\"source\":\"/path/to/da$$ta\",\"target\":\"/srv/$$x\"}]}}}",
+            new Dictionary<string, string> { ["a"] = "x@" + NewDigest }, ["/path/to/da$ta"], [], new HashSet<string>(), new Dictionary<string, string>());
+
+        Assert.Empty(target.Problems);
+        var mounted = Assert.Single(target.Mounts["a"]);
+        Assert.Equal(("/path/to/da$ta", "/srv/$x"), (mounted.Folder, mounted.Target));
+        Assert.Equal("/path/to/da$$ta", JsonNode.Parse(target.Json!)!["services"]!["a"]!["volumes"]![0]!["source"]!.GetValue<string>());
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(" >&2")]
+    public async Task More_than_compose_ever_says_on_either_stream_is_a_failed_run(string to)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Needs /bin/sh.");
+        var result = await new ComposeRunner("/bin/sh", "unix:///nowhere").RunAsync(
+            ["-c", "/usr/bin/head -c 5000000 /dev/zero" + to], null, envFiles: false, TestContext.Current.CancellationToken);
+
+        Assert.False(result.Ok);
     }
 
     [Fact]

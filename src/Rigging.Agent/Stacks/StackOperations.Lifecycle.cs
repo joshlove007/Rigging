@@ -75,7 +75,7 @@ internal sealed partial class StackOperations
         (IReadOnlySet<string>? Names, string? Problem) Arcane);
 
     /// <summary>A service this one needs healthy or finished first, by the containers it has now.</summary>
-    private sealed record Wait(string Service, string Condition, IReadOnlyList<string> Ids);
+    private sealed record Wait(string Service, string Condition, IReadOnlyList<string> Ids, bool Required = true);
 
     /// <summary>One Docker write of a plan, on a container or a network.</summary>
     private sealed record Target(ContainerWrite Write, string Id, string Name, IReadOnlyList<Wait> Waits);
@@ -450,7 +450,7 @@ internal sealed partial class StackOperations
     // Compose's "service_healthy" and "service_completed_successfully": what a service needs before it starts.
     private async Task WaitForAsync(Target target, CancellationToken ct)
     {
-        foreach (var (service, condition, ids) in target.Waits.Where(w => w.Condition != "service_started"))
+        foreach (var (service, condition, ids, _) in target.Waits.Where(w => w.Condition != "service_started"))
         {
             var healthy = condition == "service_healthy";
             var until = time.GetUtcNow() + DependencyWait;

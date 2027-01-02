@@ -256,15 +256,16 @@ internal static partial class UpdateDocument
                 }
 
                 CheckMount(name, mount, problems);
+                var at = Trim(Plain(target));
                 var source = Text(mount["source"]);
                 var readOnly = Text(mount["read_only"]) == "true";
                 switch (Text(mount["type"]))
                 {
                     case "bind":
-                        var folder = source is null ? null : Trim(source);
+                        var folder = source is null ? null : Trim(Plain(source));
                         if (folder is null || !folders.Any(f => Trim(f) == folder))
                         {
-                            problems.Add($"{name} mounts {Short(source ?? "(nothing)")}, which it didn't mount when adopted.");
+                            problems.Add($"{name} mounts {Short(folder ?? "(nothing)")}, which it didn't mount when adopted.");
                         }
 
                         if (Text((mount["bind"] as JsonObject)?["propagation"]) is "shared" or "rshared")
@@ -272,10 +273,10 @@ internal static partial class UpdateDocument
                             problems.Add($"{name} shares its mounts with the host (propagation).");
                         }
 
-                        mounted.Add(new RenderedMount(Trim(target), folder, null, readOnly));
+                        mounted.Add(new RenderedMount(at, folder, null, readOnly));
                         break;
                     case "volume" when string.IsNullOrEmpty(source):
-                        mounted.Add(new RenderedMount(Trim(target), null, null));
+                        mounted.Add(new RenderedMount(at, null, null));
                         break;
                     case "volume":
                         var definition = topVolumes[source!] as JsonObject;
@@ -294,7 +295,7 @@ internal static partial class UpdateDocument
                             usedVolumes[source!] = new JsonObject { ["name"] = volume, ["external"] = true };
                         }
 
-                        mounted.Add(new RenderedMount(Trim(target), null, volume, readOnly));
+                        mounted.Add(new RenderedMount(at, null, volume, readOnly));
                         break;
                     case "tmpfs":
                         var limit = (mount["tmpfs"] as JsonObject)?["size"];
@@ -612,6 +613,10 @@ internal static partial class UpdateDocument
     }
 
     private static string Trim(string path) => path.Length > 1 ? path.TrimEnd('/') : path;
+
+    // "config" doubles every "$", so that reading its output again gives the same. Paths are compared with Docker's undoubled;
+    // what's handed back to Compose keeps them doubled.
+    private static string Plain(string text) => text.Replace("$$", "$", StringComparison.Ordinal);
 
     private static string Short(string text) => ReadCommands.TerminalSafe(text.Length > 200 ? text[..200] : text);
 

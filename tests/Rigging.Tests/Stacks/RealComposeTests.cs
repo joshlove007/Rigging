@@ -57,6 +57,7 @@ public sealed partial class StackOperationsTests
             volumes:
               - ./files:/data
               - appdata:/state
+              - ./pri$$ce:/srv/$$x:ro
             deploy:
               resources:
                 limits:
@@ -89,6 +90,7 @@ public sealed partial class StackOperationsTests
         var folder = root + "/app";
         var file = folder + "/compose.yaml";
         Directory.CreateDirectory(folder + "/files");
+        Directory.CreateDirectory(folder + "/pri$ce");
         await File.WriteAllTextAsync(file, RealFile, ct);
         await File.WriteAllTextAsync(folder + "/.env", "PASSWORD=CanaryPassword\n", ct);
         await File.WriteAllTextAsync(folder + "/app.env", "FROM_ENV_FILE=yes\n", ct);
@@ -162,6 +164,7 @@ public sealed partial class StackOperationsTests
                 var mounts = app["Mounts"]!.AsArray().ToDictionary(m => m!["Destination"]!.GetValue<string>(), m => m!, StringComparer.Ordinal);
                 Assert.Equal(RealProject + "_appdata", mounts["/state"]["Name"]!.GetValue<string>());
                 Assert.Equal(folder + "/files", mounts["/data"]["Source"]!.GetValue<string>());
+                Assert.Equal(folder + "/pri$ce", mounts["/srv/$x"]["Source"]!.GetValue<string>());
 
                 // Compose records "-" for a piped config; Rigging's own label says which files.
                 var labels = app["Config"]!["Labels"]!;

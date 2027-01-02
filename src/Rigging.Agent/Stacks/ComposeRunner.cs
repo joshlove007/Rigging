@@ -92,7 +92,8 @@ internal sealed class ComposeRunner(string executable, string dockerHost) : ICom
                 process.StandardInput.Close();
                 var (text, problems) = (await output, await errors);
                 await process.WaitForExitAsync(limit.Token);
-                return new ComposeResult(process.ExitCode == 0 && text is not null, text ?? "", problems ?? "");
+                // A warning lost in too much output would read as none, such as a variable that isn't set.
+                return new ComposeResult(process.ExitCode == 0 && text is not null && problems is not null, text ?? "", problems ?? "");
             }
             finally
             {
