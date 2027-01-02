@@ -35,7 +35,7 @@ internal sealed partial class StackOperations
             }
 
             var (names, secrets) = ComposeRedactor.Env(held.Env ?? "");
-            return new(project, "arcane", [Blanked(held.FileName ?? "compose.yaml", held.Compose, secrets, null)], names);
+            return new(project, "arcane", [Blanked(held.FileName ?? "compose.yaml", ComposeRedactor.Redact(held.Compose, secrets), null)], names);
         }
 
         return new(project, null, [], [], damaged
@@ -66,13 +66,25 @@ internal sealed partial class StackOperations
         }
 
         var (names, secrets) = ComposeRedactor.Env(env.ToString());
-        var files = new List<StackExportFile>();
-        var size = 0;
-        foreach (var path in composeFiles)
+        // An environment file can be named like a YAML file: its secrets count too, though its names aren't listed.
+        secrets = [.. secrets, .. tracked.Except(composeFiles).Where(IsYaml)
+            .SelectMany(p => ComposeRedactor.Env(Now(p) ?? kept.GetValueOrDefault(p) ?? "").Secrets)];
+
+        var held = composeFiles.Select(path =>
         {
             var now = Now(path);
-            var made = (now ?? kept.GetValueOrDefault(path)) is { } text
-                ? Blanked(path, text, secrets, now is null ? "The agent couldn't read it now, so this is the copy kept when it was adopted." : null)
+            return (Path: path, Text: now ?? kept.GetValueOrDefault(path), Kept: now is null);
+        }).ToList();
+        // All together: what one file shows to be secret is blanked in every one.
+        var readable = held.Where(f => f.Text is not null).ToList();
+        var blanked = readable.Zip(ComposeRedactor.RedactAll([.. readable.Select(f => f.Text!)], secrets))
+            .ToDictionary(f => f.First.Path, f => f.Second, StringComparer.Ordinal);
+        var files = new List<StackExportFile>();
+        var size = 0;
+        foreach (var (path, text, old) in held)
+        {
+            var made = text is not null
+                ? Blanked(path, blanked[path], old ? "The agent couldn't read it now, so this is the copy kept when it was adopted." : null)
                 : new StackExportFile(path, null, "The agent couldn't read it and has no copy.");
             size += made.Text?.Length ?? 0;
             files.Add(size > MaxExportText ? new(path, null, "Too large to include. Copy it yourself.") : made);
@@ -88,8 +100,8 @@ internal sealed partial class StackOperations
             path.EndsWith(".yml", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".yaml", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static StackExportFile Blanked(string name, string text, IReadOnlyList<string> secrets, string? note) =>
-        ComposeRedactor.Redact(text, secrets) is { } redacted && redacted.Length <= MaxExportText
+    private static StackExportFile Blanked(string name, string? redacted, string? note) =>
+        redacted is not null && redacted.Length <= MaxExportText
             ? new(name, redacted, note)
             : new(name, null, "Rigging couldn't read this file well enough to be sure nothing secret would be left in it, so it isn't included. Copy it yourself.");
 

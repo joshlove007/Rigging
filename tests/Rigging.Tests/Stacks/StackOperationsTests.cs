@@ -373,6 +373,32 @@ public sealed partial class StackOperationsTests : IDisposable
     }
 
     [Fact]
+    public async Task The_export_blanks_in_every_file_what_any_of_them_shows_to_be_secret()
+    {
+        await AllowFolder();
+        _files[ComposePath] = """
+            services:
+              server:
+                image: ghcr.io/immich-app/immich-server
+                env_file: settings.yaml
+                environment:
+                  DB_PASSWORD: CanaryWord77x
+              db:
+                command: ["serve", "CanaryWord88y"]
+            """;
+        _files[Folder + "/immich/compose.override.yaml"] = "services:\n  db:\n    entrypoint: [\"run\", \"CanaryWord77x\"]\n";
+        _files[Folder + "/immich/settings.yaml"] = "API_PASSWORD: CanaryWord88y\n";
+        var ops = Ops();
+        Assert.True((await AdoptAsync(ops)).Ok);
+
+        var export = await ops.ExportAsync(new("immich"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, export.Files.Count);
+        Assert.All(export.Files, f => Assert.DoesNotContain("CanaryWord", f.Text, StringComparison.Ordinal));
+        Assert.Empty(export.EnvNames);
+    }
+
+    [Fact]
     public async Task A_plan_whose_basis_moved_is_refused()
     {
         await AllowFolder();
