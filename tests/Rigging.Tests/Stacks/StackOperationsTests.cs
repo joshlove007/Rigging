@@ -288,6 +288,37 @@ public sealed partial class StackOperationsTests : IDisposable
             ComposeRedactor.Redact(withMark + "  b:\n    command: [\"serve\", \"90817263\"]\n"), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("command: [\"serve\", \"--password\", \"reef walnut kite\"]", "reef walnut kite")]
+    [InlineData("command: [\"serve\", \"--password=reef walnut kite\"]", "reef walnut kite")]
+    [InlineData("command: [\"redis-cli\", \"-a\", \"90817263\"]", "90817263")]
+    [InlineData("command: redis-cli -a 90817263 ping", "90817263")]
+    [InlineData("command: mysql -uroot -p90817263x", "90817263x")]
+    [InlineData("command: curl -u app:90817263x http://nas", "90817263x")]
+    [InlineData("command: curl --user=app:90817263x http://nas", "90817263x")]
+    [InlineData("labels:\n      app.cookie: reefwalnutkite", "reefwalnutkite")]
+    [InlineData("labels:\n      - app.cookie=reefwalnutkite", "reefwalnutkite")]
+    [InlineData("x_settings:\n      session_cookie: reefwalnutkite", "reefwalnutkite")]
+    public void A_commands_arguments_and_a_secret_label_are_followed(string marked, string value)
+    {
+        var shown = ComposeRedactor.Redact($"services:\n  a:\n    {marked}\n  b:\n    command: [\"serve\", \"{value}\"]\n");
+
+        Assert.NotNull(shown);
+        Assert.DoesNotContain(value, shown, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("redis-cli -p 16379 ping", "16379")]
+    [InlineData("serve -p 18080:18080", "18080:18080")]
+    [InlineData("docker run -u 100099:100099 x", "100099:100099")]
+    [InlineData("curl -u appuser http://nas", "appuser")]
+    public void A_port_or_a_user_after_a_short_flag_isnt_blanked_everywhere(string command, string value)
+    {
+        var shown = ComposeRedactor.Redact($"services:\n  a:\n    command: {command}\n  b:\n    labels:\n      note: \"{value}\"\n");
+
+        Assert.Contains(value, shown, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task An_environment_file_named_like_a_compose_file_is_compared_by_name()
     {
@@ -373,7 +404,7 @@ public sealed partial class StackOperationsTests : IDisposable
     }
 
     [Fact]
-    public async Task The_export_blanks_in_every_file_what_any_of_them_shows_to_be_secret()
+    public async Task The_export_reads_a_projects_files_together()
     {
         await AllowFolder();
         _files[ComposePath] = """

@@ -218,6 +218,11 @@ internal static partial class ComposeRedactor
             .Where(p => p.Length >= MinKnown && !p.Contains('$', StringComparison.Ordinal))
             .SelectMany(p => new[] { p, Uri.UnescapeDataString(p) });
 
+    // "-p 6379", "-p 8080:80" and "-u 1000" are settings, and common ones: not something to blank everywhere.
+    private static bool IsPortOrAddress(string value) =>
+        ushort.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out _)
+        || (value.All(c => char.IsAsciiDigit(c) || c is '.' or ':') && value.AsSpan().ContainsAny('.', ':'));
+
     // Whether this variable's value is worth looking for elsewhere: it's called like a password, or it holds one. Not
     // merely secret-sounding: AUTH_PROVIDER=authelia or KEYCLOAK_HOST would blank an app's own name everywhere.
     private static bool HoldsSecret(string name, string value) =>
@@ -528,27 +533,83 @@ internal static partial class ComposeRedactor
         // "--password=x", "--password x" and "PASSWORD=x", whether the command is a list or one line.
         private void LearnFromCommand(List<string> words)
         {
-            var parts = words.SelectMany(w => w.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries))
-                .Select(w => w.Trim('"', '\'', ';')).ToList();
-            for (var i = 0; i < parts.Count; i++)
+            Scan([.. words.SelectMany(w => w.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)).Select(w => w.Trim('"', '\'', ';'))]);
+            // In a list, an argument is one item, spaces and all.
+            if (words.Count > 1)
             {
-                var equals = parts[i].IndexOf('=', StringComparison.Ordinal);
-                if (equals > 0)
-                {
-                    Value(parts[i][..equals].TrimStart('-'), parts[i][(equals + 1)..].Trim('"', '\''));
-                }
-                else if (parts[i].StartsWith('-') && i + 1 < parts.Count && !parts[i + 1].StartsWith('-'))
-                {
-                    Value(parts[i].TrimStart('-'), parts[i + 1]);
-                }
+                Scan([.. words.Select(w => w.Trim('"', '\''))]);
+            }
 
-                Value("", parts[i]);
+            void Scan(List<string> parts)
+            {
+                for (var i = 0; i < parts.Count; i++)
+                {
+                    var next = i + 1 < parts.Count && !parts[i + 1].StartsWith('-') ? parts[i + 1] : null;
+                    var equals = parts[i].IndexOf('=', StringComparison.Ordinal);
+                    if (equals > 0)
+                    {
+                        Value(parts[i][..equals].TrimStart('-'), parts[i][(equals + 1)..].Trim('"', '\''));
+                    }
+                    else if (parts[i].StartsWith('-') && next is not null)
+                    {
+                        Value(parts[i].TrimStart('-'), next);
+                    }
+
+                    ShortFlag(parts[i], next);
+                    Value("", parts[i]);
+                }
             }
 
             void Value(string name, string value)
             {
                 LearnDefaults(name, value);
                 Learn(name, value);
+            }
+        }
+
+        // -a, -p, -u and --user take passwords in redis-cli, mysql, curl and the like, with or without a space.
+        private void ShortFlag(string flag, string? next)
+        {
+            switch (flag)
+            {
+                case "-a" or "-p":
+                    Password(next);
+                    break;
+                case "-u" or "--user" or "--proxy-user":
+                    UserAndPassword(next);
+                    break;
+                case ['-', 'a' or 'p', .. var attached]:
+                    Password(attached.TrimStart('=').Trim('"', '\''));
+                    break;
+                case ['-', 'u', .. var attached]:
+                    UserAndPassword(attached.TrimStart('=').Trim('"', '\''));
+                    break;
+                default:
+                    if (flag.StartsWith("--user=", StringComparison.Ordinal) || flag.StartsWith("--proxy-user=", StringComparison.Ordinal))
+                    {
+                        UserAndPassword(flag[(flag.IndexOf('=', StringComparison.Ordinal) + 1)..]);
+                    }
+
+                    break;
+            }
+
+            void UserAndPassword(string? value)
+            {
+                // A name on its own isn't a secret, and neither is "1000:1000" (a user and a group).
+                if (value?.IndexOf(':', StringComparison.Ordinal) is { } colon and >= 0
+                    && !value.All(c => char.IsAsciiDigit(c) || c == ':'))
+                {
+                    Password(value);
+                    Password(value[(colon + 1)..]);
+                }
+            }
+
+            void Password(string? value)
+            {
+                if (value is not null && !IsPortOrAddress(value))
+                {
+                    Remember(value);
+                }
             }
         }
 
@@ -573,7 +634,7 @@ internal static partial class ComposeRedactor
                         return Count(scalar);
                     }
 
-                    Learn(key, value);
+                    Remember(value);
                     return Count(equals < 0 ? Blank : new ComposeYaml.Scalar($"{key}={ComposeExport.Blank}", false));
                 })],
             },
@@ -595,7 +656,7 @@ internal static partial class ComposeRedactor
                     LearnDefaults(key, scalar.Value);
                     if (Secretive(key, scalar.Value))
                     {
-                        Learn(key, scalar.Value);
+                        Remember(scalar.Value);
                         return Count(Blank);
                     }
 
