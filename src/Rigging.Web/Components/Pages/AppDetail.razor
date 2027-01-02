@@ -1,6 +1,8 @@
 @page "/apps/{HostId}/{AppId}"
 @attribute [StreamRendering]
 @inherits ReportPage
+@using System.Text.Json
+@using Microsoft.EntityFrameworkCore
 @using Rigging.Web.Apps
 @using Rigging.Web.HomePort
 @using Rigging.Web.ReverseProxies
@@ -511,6 +513,11 @@ else
                 </section>
             }
 
+            @if (_sideDoor is { } sideDoor)
+            {
+                <SideDoorPanel Preview="sideDoor" />
+            }
+
             <div class="rg-grid-half">
                 <section class="rg-panel" aria-labelledby="access">
                     <h2 id="access" class="rg-panel-title">How people reach it</h2>
@@ -746,6 +753,7 @@ else
     private string? _routesFor;
     private AppRow? _row;
     private IReadOnlyList<string> _addresses = [];
+    private SideDoorPreview? _sideDoor;
     private WiringRecord? _wiring;
     private IReadOnlyList<Rigging.Web.Drift.DriftFinding> _drift = [];
     private AppDetails? _details;
@@ -1215,10 +1223,35 @@ else
         _row = Report?.Apps.FirstOrDefault(r => r.Status.HostId == HostId && r.Status.AppId == AppId);
         await using var scope = Scopes.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<RiggingDb>();
-        _addresses = (await HostWirings.GetAsync(db, HostId, Closed)).Addresses;
+        var wiring = await HostWirings.GetAsync(db, HostId, Closed);
+        _addresses = wiring.Addresses;
+        _sideDoor = await SideDoorAsync(db, wiring.EdgeContainer);
         _wiring = await WiringStore.GetAsync(db, WiringStore.Key(HostId, AppId), Closed);
         _backups = await BackupChecks.ForAsync(HostId, Closed);
         await LoadDriftAsync();
+    }
+
+    // Only for an app behind HomePort's gate: without one there's no front door for a port to get around.
+    private async Task<SideDoorPreview?> SideDoorAsync(RiggingDb db, string? edgeContainer)
+    {
+        if (_row is not { Status.Route.Routes.Count: > 0 } row)
+        {
+            return null;
+        }
+
+        var hostId = row.Status.HostId;
+        var json = await db.Inventories.AsNoTracking().Where(i => i.HostId == hostId).Select(i => i.SnapshotJson).FirstOrDefaultAsync(Closed);
+        IReadOnlyList<NetworkInfo>? networks = null;
+        try
+        {
+            networks = json is null ? null : JsonSerializer.Deserialize<InventorySnapshot>(json, RiggingJson.Options)?.Networks;
+        }
+        catch (JsonException)
+        {
+            // Then the network drivers aren't known, as with an older agent.
+        }
+
+        return SideDoor.Preview(row, [.. Report!.Apps.Where(a => a.Status.HostId == hostId)], networks, edgeContainer);
     }
 
     private async Task LoadDriftAsync() =>

@@ -1,0 +1,60 @@
+@using Rigging.Contracts
+@using Rigging.Web.Status
+
+@* Container, app and network names are untrusted text: shown as text only. *@
+<section class="rg-panel mb-4" aria-labelledby="side-door">
+    <h2 id="side-door" class="rg-panel-title">Side door</h2>
+    <p>
+        <StatusBadge Label="@Badge.Label" Status="Badge.Tone" />
+        <span class="rg-small">@Preview.Text</span>
+    </p>
+    @if (Preview.State == SideDoorState.Open || (Preview.State == SideDoorState.NoOpenPorts && Preview.Shared.Count > 0))
+    {
+        <details class="rg-notes">
+            <summary>What closing it would change</summary>
+            <ul class="rg-list">
+                @if (!Preview.Compose)
+                {
+                    <li>
+                        It isn't a Compose project, so its ports and networks would stay as they are: only HomePort's way
+                        to it would move to a private network. That doesn't close the side door.
+                    </li>
+                }
+                else
+                {
+                    foreach (var port in Preview.Ports)
+                    {
+                        <li>
+                            <code>@port.Container</code> stops being published on @(port.HostOnly ? "127.0.0.1 port" : "port")
+                            @port.HostPort (@port.ContainerPort/@port.Protocol).
+                            @if (!port.HostOnly)
+                            {
+                                <span>Anything using it there, such as a phone app, needs the web address instead.</span>
+                            }
+                        </li>
+                    }
+                    foreach (var network in Preview.Shared)
+                    {
+                        <li>It leaves the network <code>@network.Name</code>, so these lose their way to it: @string.Join(", ", network.Apps).</li>
+                    }
+                    <li>HomePort's gate gets a private network to it, and its other containers, such as a database, stay as they are.</li>
+                    <li>Its containers are recreated once.</li>
+                }
+            </ul>
+            <p class="rg-small rg-muted">Rigging can't close it for you yet. Nothing here changes anything.</p>
+        </details>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired]
+    public SideDoorPreview Preview { get; set; } = default!;
+
+    private (string Label, Tone Tone) Badge => Preview.State switch
+    {
+        SideDoorState.Open => ("Side door open", Tone.Warn),
+        SideDoorState.NoOpenPorts => ("No open ports", Tone.Neutral),
+        SideDoorState.CantClose => ("Can't close", Tone.Neutral),
+        _ => ("Unknown", Tone.Neutral),
+    };
+}
