@@ -288,6 +288,58 @@ public sealed partial class StackOperationsTests : IDisposable
             ComposeRedactor.Redact(withMark + "  b:\n    command: [\"serve\", \"90817263\"]\n"), StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("command: [\"serve\", \"--password\", \"reef walnut kite\"]", "reef walnut kite")]
+    [InlineData("command: [\"serve\", \"--password=reef walnut kite\"]", "reef walnut kite")]
+    [InlineData("command: [\"redis-cli\", \"-a\", \"90817263\"]", "90817263")]
+    [InlineData("command: redis-cli -a 90817263 ping", "90817263")]
+    [InlineData("command: mysql -uroot -p90817263x", "90817263x")]
+    [InlineData("command: curl -u app:90817263x http://nas", "90817263x")]
+    [InlineData("command: curl --user=app:90817263x http://nas", "90817263x")]
+    [InlineData("command: curl -u 123456:90817263 http://nas", "90817263")]
+    [InlineData("command: curl -u app:123.456 http://nas", "123.456")]
+    [InlineData("command: redis-cli -a 001234 ping", "001234")]
+    [InlineData("labels:\n      app.cookie: reefwalnutkite", "reefwalnutkite")]
+    [InlineData("labels:\n      - app.cookie=reefwalnutkite", "reefwalnutkite")]
+    [InlineData("x_settings:\n      session_cookie: reefwalnutkite", "reefwalnutkite")]
+    [InlineData("x_settings:\n      password:\n        value: reefwalnutkite", "reefwalnutkite")]
+    [InlineData("labels:\n      x.password.primary: reefwalnutkite", "reefwalnutkite")]
+    public void A_commands_arguments_and_a_secret_label_are_followed(string marked, string value)
+    {
+        var shown = ComposeRedactor.Redact($"services:\n  a:\n    {marked}\n  b:\n    command: [\"serve\", \"{value}\"]\n");
+
+        Assert.NotNull(shown);
+        Assert.DoesNotContain(value, shown, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("redis-cli -p 16379 ping", "16379")]
+    [InlineData("serve -p 18080:18080", "18080:18080")]
+    [InlineData("docker run -u 100099:100099 x", "100099:100099")]
+    [InlineData("curl -u appuser http://nas", "appuser")]
+    [InlineData("docker run -u appuser:appgroup x", "appuser:appgroup")]
+    [InlineData("sh -c \"mkdir -p /var/lib/postgresql/data && serve\"", "/var/lib/postgresql/data")]
+    [InlineData("rsync -a ./photos/ /backup/", "./photos/")]
+    public void A_port_a_folder_or_a_user_after_a_short_flag_isnt_blanked_everywhere(string command, string value)
+    {
+        var shown = ComposeRedactor.Redact($"services:\n  a:\n    command: {command}\n  b:\n    labels:\n      note: \"{value}\"\n");
+
+        Assert.Contains(value, shown, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("traefik.http.routers.authentik.entrypoints", "websecure")]
+    [InlineData("traefik.http.routers.authentik.tls.certresolver", "letsencrypt")]
+    public void A_label_blanked_for_part_of_its_name_isnt_blanked_everywhere(string key, string value)
+    {
+        foreach (var label in new[] { $"labels:\n      {key}: {value}", $"labels:\n      - {key}={value}" })
+        {
+            var shown = ComposeRedactor.Redact($"services:\n  a:\n    {label}\n  b:\n    labels:\n      note: {value}\n");
+
+            Assert.Contains($"note: {value}", shown, StringComparison.Ordinal);
+        }
+    }
+
     [Fact]
     public async Task An_environment_file_named_like_a_compose_file_is_compared_by_name()
     {
@@ -370,6 +422,48 @@ public sealed partial class StackOperationsTests : IDisposable
         var plan = (await ops.AdoptAsync(new("immich"), TestContext.Current.CancellationToken)).Plan!;
 
         Assert.Contains("couldn't read it", Assert.Single(plan.Diffs!).Note, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task The_export_reads_a_projects_files_together()
+    {
+        await AllowFolder();
+        _files[ComposePath] = """
+            services:
+              server:
+                image: ghcr.io/immich-app/immich-server
+                env_file: settings.yaml
+                environment:
+                  DB_PASSWORD: CanaryWord77x
+              db:
+                command: ["serve", "CanaryWord88y"]
+            """;
+        _files[Folder + "/immich/compose.override.yaml"] = "services:\n  db:\n    entrypoint: [\"run\", \"CanaryWord77x\"]\n";
+        _files[Folder + "/immich/settings.yaml"] = "API_PASSWORD: CanaryWord88y\n";
+        var ops = Ops();
+        Assert.True((await AdoptAsync(ops)).Ok);
+
+        var export = await ops.ExportAsync(new("immich"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(2, export.Files.Count);
+        Assert.All(export.Files, f => Assert.DoesNotContain("CanaryWord", f.Text, StringComparison.Ordinal));
+        Assert.Empty(export.EnvNames);
+    }
+
+    [Fact]
+    public async Task The_export_of_a_project_with_no_containers_keeps_each_files_role()
+    {
+        await AllowFolder();
+        _files[ComposePath] = "services:\n  server:\n    env_file: settings.yaml\n    command: [\"serve\", \"CanaryWord77x\"]\n";
+        _files[Folder + "/immich/settings.yaml"] = "API_PASSWORD: CanaryWord77x\n";
+        var ops = Ops();
+        Assert.True((await AdoptAsync(ops)).Ok);
+        _containers = [];
+
+        var export = await ops.ExportAsync(new("immich"), TestContext.Current.CancellationToken);
+
+        Assert.Equal(ComposePath, Assert.Single(export.Files).Name);
+        Assert.DoesNotContain("CanaryWord", export.Files[0].Text, StringComparison.Ordinal);
     }
 
     [Fact]
